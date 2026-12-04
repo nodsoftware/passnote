@@ -69,12 +69,12 @@ class DeviceIdentity implements Identity {
     final master = await deriveRecoverySecret(phrase, salt);
     List<int> seedFor(String domain) =>
         crypto.sha256.convert([...utf8.encode(domain), ...master]).bytes;
-    final kx = await (await X25519()
-            .newKeyPairFromSeed(seedFor('passnote-recovery-kx-v1')))
-        .extract();
-    final signing = await (await Ed25519()
-            .newKeyPairFromSeed(seedFor('passnote-recovery-sign-v1')))
-        .extract();
+    final kx = await (await X25519().newKeyPairFromSeed(
+      seedFor('passnote-recovery-kx-v1'),
+    )).extract();
+    final signing = await (await Ed25519().newKeyPairFromSeed(
+      seedFor('passnote-recovery-sign-v1'),
+    )).extract();
     final publicKey = DevicePublicKey(
       keyExchange: kx.publicKey.bytes,
       signing: signing.publicKey.bytes,
@@ -164,13 +164,12 @@ class DeviceIdentity implements Identity {
     List<int> key,
     List<int> ephemeralSeed, {
     List<int>? gcmNonce,
-  }) async =>
-      _wrapWith(
-        await _x25519.newKeyPairFromSeed(ephemeralSeed),
-        peer,
-        key,
-        gcmNonce: gcmNonce,
-      );
+  }) async => _wrapWith(
+    await _x25519.newKeyPairFromSeed(ephemeralSeed),
+    peer,
+    key,
+    gcmNonce: gcmNonce,
+  );
 
   Future<WrappedKey> _wrapWith(
     KeyPair ephemeral,
@@ -220,8 +219,10 @@ class DeviceIdentity implements Identity {
       throw ArgumentError('wrapped key ciphertext is too short');
     }
     const notOurs = 'wrapped key was not sealed to this device, or is corrupt';
-    final shared =
-        await _agree(_keyExchangeKeyPair, wrapped.ephemeralPublicKey);
+    final shared = await _agree(
+      _keyExchangeKeyPair,
+      wrapped.ephemeralPublicKey,
+    );
     if (shared == null) throw StateError(notOurs);
     final split = wrapped.ciphertext.length - 16;
     final box = SecretBox(
@@ -255,25 +256,20 @@ class DeviceIdentity implements Identity {
     SecretKey shared, {
     required List<int> recipient,
     required List<int>? ephemeral,
-  }) =>
-      _hkdf.deriveKey(
-        secretKey: shared,
-        nonce: const [], // no salt; the ECDH output is already high-entropy
-        info: ephemeral == null
-            ? [...utf8.encode('passnote-key-wrap-v1'), ...recipient]
-            : [
-                ...utf8.encode('passnote-key-wrap-v2'),
-                ...ephemeral,
-                ...recipient,
-              ],
-      );
+  }) => _hkdf.deriveKey(
+    secretKey: shared,
+    nonce: const [], // no salt; the ECDH output is already high-entropy
+    info: ephemeral == null
+        ? [...utf8.encode('passnote-key-wrap-v1'), ...recipient]
+        : [...utf8.encode('passnote-key-wrap-v2'), ...ephemeral, ...recipient],
+  );
 
   List<int> _toBlob() => [
-        ..._publicKey.keyExchange,
-        ..._keyExchangeKeyPair.bytes,
-        ..._publicKey.signing,
-        ..._signingKeyPair.bytes,
-      ];
+    ..._publicKey.keyExchange,
+    ..._keyExchangeKeyPair.bytes,
+    ..._publicKey.signing,
+    ..._signingKeyPair.bytes,
+  ];
 
   static String _fingerprint(DevicePublicKey publicKey) {
     final digest = crypto.sha256.convert(publicKey.toBytes()).bytes;

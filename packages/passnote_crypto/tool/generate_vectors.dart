@@ -44,7 +44,8 @@ Future<void> main() async {
     });
   }
   _write(out, 'derive_key.json', {
-    'primitive': 'BIP39 seed -> Argon2id(memory=19456 KiB, iterations=2, lanes=1, '
+    'primitive':
+        'BIP39 seed -> Argon2id(memory=19456 KiB, iterations=2, lanes=1, '
         'hashLength=32); argon salt = SHA-256("passnote-kdf-salt/<salt>")[0..16]; '
         'recovery variant uses salt "recovery-v1/<salt>"',
     'cases': deriveCases,
@@ -54,13 +55,10 @@ Future<void> main() async {
   _write(out, 'room_tag.json', {
     'primitive':
         'base32(SHA-256(key || "passnote-room"))[0..16], RFC 4648 alphabet, '
-            'no padding',
+        'no padding',
     'cases': [
       for (final seed in [0, 1, 0x42])
-        {
-          'key': hex(bytesOf(32, seed)),
-          'tag': roomTag(bytesOf(32, seed)),
-        },
+        {'key': hex(bytesOf(32, seed)), 'tag': roomTag(bytesOf(32, seed))},
     ],
   });
 
@@ -108,7 +106,8 @@ Future<void> main() async {
   final proverResult = prover.finish(verifier.outboundMessage);
   final verifierResult = verifier.finish(prover.outboundMessage);
   _write(out, 'spake2.json', {
-    'primitive': 'SPAKE2 over P-256 (RFC 9382); identities in the transcript; '
+    'primitive':
+        'SPAKE2 over P-256 (RFC 9382); identities in the transcript; '
         'Ke = TT-hash[0..16]',
     'case': {
       'w': hex(bytesOf(32, 0x11)),
@@ -127,8 +126,10 @@ Future<void> main() async {
 
   // 5. Key wrap with a fixed ephemeral and GCM nonce. The recipient identity
   // derives from a recovery phrase so the whole case is reproducible.
-  final recipient =
-      await DeviceIdentity.fromRecoveryPhrase(mnemonic24, salt: 'vectors:v1');
+  final recipient = await DeviceIdentity.fromRecoveryPhrase(
+    mnemonic24,
+    salt: 'vectors:v1',
+  );
   // Same justification as encryptWithNonce above: vectors need fixed inputs.
   // ignore: invalid_use_of_visible_for_testing_member
   final wrapped = await recipient.wrapForWithEphemeralSeed(
@@ -142,8 +143,8 @@ Future<void> main() async {
   _write(out, 'key_wrap.json', {
     'primitive':
         'X25519(ephemeral, recipient) -> HKDF-SHA256(info="passnote-key-wrap-v2" '
-            '|| ephemeralPub || recipientPub) -> AES-256-GCM; encoding '
-            'ephemeralPub(32) || nonce(12) || ct || tag(16)',
+        '|| ephemeralPub || recipientPub) -> AES-256-GCM; encoding '
+        'ephemeralPub(32) || nonce(12) || ct || tag(16)',
     'case': {
       'recipient_phrase': mnemonic24,
       'recipient_salt': 'vectors:v1',
@@ -166,8 +167,7 @@ Future<void> main() async {
   final shared = await (await x25519.sharedSecretKey(
     keyPair: ephA,
     remotePublicKey: SimplePublicKey(pubB, type: KeyPairType.x25519),
-  ))
-      .extractBytes();
+  )).extractBytes();
   final root = deriveRatchetRoot(
     groupKey: bytesOf(32, 0x01),
     sharedSecret: shared,
@@ -191,9 +191,9 @@ Future<void> main() async {
   _write(out, 'ratchet.json', {
     'primitive':
         'shared = X25519(ephemeral A, ephemeral B); root = HKDF-SHA256(ikm = '
-            'groupKey || shared, info = "passnote-ratchet-root-v2" || sorted '
-            'node ids || sorted ephemeral public keys); per-frame message keys '
-            'from an HMAC-SHA256 hash chain, one per seal, previous key wiped',
+        'groupKey || shared, info = "passnote-ratchet-root-v2" || sorted '
+        'node ids || sorted ephemeral public keys); per-frame message keys '
+        'from an HMAC-SHA256 hash chain, one per seal, previous key wiped',
     'case': {
       'group_key': hex(bytesOf(32, 0x01)),
       'ephemeral_seed_a': hex(bytesOf(32, 0x04)),

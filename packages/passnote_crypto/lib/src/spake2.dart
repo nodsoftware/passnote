@@ -163,14 +163,15 @@ class Spake2 {
     final pA = _role == Spake2Role.prover ? _outbound : _asBytes(peerMessage);
     final pB = _role == Spake2Role.prover ? _asBytes(peerMessage) : _outbound;
 
-    final transcript = (BytesBuilder(copy: false)
-          ..add(_ttField(_proverId))
-          ..add(_ttField(_verifierId))
-          ..add(_ttField(pA))
-          ..add(_ttField(pB))
-          ..add(_ttField(kEnc))
-          ..add(_ttField(_intToOs(_w, 32))))
-        .toBytes();
+    final transcript =
+        (BytesBuilder(copy: false)
+              ..add(_ttField(_proverId))
+              ..add(_ttField(_verifierId))
+              ..add(_ttField(pA))
+              ..add(_ttField(pB))
+              ..add(_ttField(kEnc))
+              ..add(_ttField(_intToOs(_w, 32))))
+            .toBytes();
 
     final hash = Uint8List.fromList(crypto.sha256.convert(transcript).bytes);
     final ke = Uint8List.sublistView(hash, 0, 16);
@@ -214,7 +215,8 @@ class Spake2 {
     }
     if (point == null || point.isInfinity) {
       throw const Spake2ProtocolError(
-          'peer message is not a valid P-256 point');
+        'peer message is not a valid P-256 point',
+      );
     }
     // pointycastle's decodePoint reads the coordinates without checking the
     // curve equation, so validate y² = x³ + ax + b (mod p) here, as RFC 9382
@@ -314,7 +316,8 @@ class Spake2 {
 
   static Uint8List _hmacSha256(List<int> key, List<int> message) =>
       Uint8List.fromList(
-          crypto.Hmac(crypto.sha256, key).convert(message).bytes);
+        crypto.Hmac(crypto.sha256, key).convert(message).bytes,
+      );
 
   static Uint8List _hkdfSha256({
     required List<int> salt,

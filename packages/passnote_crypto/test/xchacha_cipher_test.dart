@@ -29,10 +29,7 @@ void main() {
     test('wrong key fails closed with CipherAuthError', () async {
       final sealed = await XChaChaPoly1305Cipher(key).encrypt([1, 2, 3]);
       final wrong = XChaChaPoly1305Cipher(List<int>.filled(32, 8));
-      await expectLater(
-        wrong.decrypt(sealed),
-        throwsA(isA<CipherAuthError>()),
-      );
+      await expectLater(wrong.decrypt(sealed), throwsA(isA<CipherAuthError>()));
     });
 
     test('tampered ciphertext throws CipherAuthError', () async {
@@ -40,7 +37,9 @@ void main() {
       final sealed = List<int>.of(await cipher.encrypt([1, 2, 3, 4]));
       sealed[sealed.length - 1] ^= 0xff;
       await expectLater(
-          cipher.decrypt(sealed), throwsA(isA<CipherAuthError>()));
+        cipher.decrypt(sealed),
+        throwsA(isA<CipherAuthError>()),
+      );
     });
 
     test('truncated frame throws CipherAuthError', () async {

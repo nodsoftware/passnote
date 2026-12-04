@@ -21,9 +21,9 @@ void main() {
       bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
   List<int> unhex(String s) => [
-        for (var i = 0; i < s.length; i += 2)
-          int.parse(s.substring(i, i + 2), radix: 16),
-      ];
+    for (var i = 0; i < s.length; i += 2)
+      int.parse(s.substring(i, i + 2), radix: 16),
+  ];
 
   test('deriveKey and deriveRecoverySecret', () async {
     for (final c in load('derive_key.json')['cases'] as List) {
@@ -35,15 +35,20 @@ void main() {
       );
       if (m['recovery_secret'] case final String secret) {
         expect(
-          hex(await deriveRecoverySecret(
-              m['mnemonic'] as String, m['salt'] as String)),
+          hex(
+            await deriveRecoverySecret(
+              m['mnemonic'] as String,
+              m['salt'] as String,
+            ),
+          ),
           secret,
           reason: m['name'] as String,
         );
       }
       expect(
-        hex(await deriveKeyLegacy(
-            m['mnemonic'] as String, m['salt'] as String)),
+        hex(
+          await deriveKeyLegacy(m['mnemonic'] as String, m['salt'] as String),
+        ),
         m['legacy_key'] ?? m['key'],
         reason: '${m['name']} (legacy)',
       );
@@ -53,8 +58,11 @@ void main() {
   test('bip39Seed matches BIP39', () async {
     for (final c in load('derive_key.json')['seeds'] as List) {
       final m = c as Map<String, dynamic>;
-      expect(hex(await bip39Seed(m['phrase'] as String)), m['seed'],
-          reason: m['phrase'] as String);
+      expect(
+        hex(await bip39Seed(m['phrase'] as String)),
+        m['seed'],
+        reason: m['phrase'] as String,
+      );
     }
   });
 
@@ -106,8 +114,10 @@ void main() {
     final result = prover.finish(verifier.outboundMessage);
     expect(hex(result.sharedSecret), c['shared_secret']);
     expect(hex(result.localConfirmation), c['cA']);
-    expect(hex(verifier.finish(prover.outboundMessage).localConfirmation),
-        c['cB']);
+    expect(
+      hex(verifier.finish(prover.outboundMessage).localConfirmation),
+      c['cB'],
+    );
     expect(hex(result.transcript), c['transcript']);
   });
 
@@ -143,10 +153,12 @@ void main() {
   test('ratchet root and message-key chain', () async {
     final c = load('ratchet.json')['case'] as Map<String, dynamic>;
     final x25519 = X25519();
-    final ephA =
-        await x25519.newKeyPairFromSeed(unhex(c['ephemeral_seed_a'] as String));
-    final ephB =
-        await x25519.newKeyPairFromSeed(unhex(c['ephemeral_seed_b'] as String));
+    final ephA = await x25519.newKeyPairFromSeed(
+      unhex(c['ephemeral_seed_a'] as String),
+    );
+    final ephB = await x25519.newKeyPairFromSeed(
+      unhex(c['ephemeral_seed_b'] as String),
+    );
     final pubA = (await ephA.extractPublicKey()).bytes;
     final pubB = (await ephB.extractPublicKey()).bytes;
     expect(hex(pubA), c['ephemeral_pub_a']);
@@ -155,8 +167,7 @@ void main() {
         (await x25519.sharedSecretKey(
           keyPair: mine,
           remotePublicKey: SimplePublicKey(theirs, type: KeyPairType.x25519),
-        ))
-            .extractBytes();
+        )).extractBytes();
     final shared = await agree(ephA, pubB);
     expect(hex(shared), c['shared_secret']);
     expect(hex(await agree(ephB, pubA)), c['shared_secret']);
