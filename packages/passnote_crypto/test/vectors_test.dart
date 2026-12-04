@@ -4,7 +4,12 @@ import 'dart:io';
 import 'package:cryptography/cryptography.dart'
     show KeyPairType, SimpleKeyPair, SimplePublicKey, X25519;
 import 'package:passnote/passnote.dart';
-import 'package:passnote/engine.dart' show RatchetSession, deriveRatchetRoot;
+import 'package:passnote/engine.dart'
+    show
+        RatchetSession,
+        deriveRatchetRoot,
+        deriveRatchetRootV3,
+        pairingBoxV3Key;
 import 'package:passnote_crypto/passnote_crypto.dart';
 import 'package:test/test.dart';
 
@@ -195,6 +200,84 @@ void main() {
       await low.seal([i]);
     }
     expect(captured, expected);
+  });
+
+  test('X-Wing with fixed seeds and randomness', () async {
+    for (final c in load('xwing.json')['cases'] as List) {
+      final m = c as Map<String, dynamic>;
+      final pair = await XWingKeyPair.fromSeed(unhex(m['seed'] as String));
+      expect(hex(pair.encapsulationKey), m['encapsulation_key']);
+      final enc = (await xWingEncapsulate(
+        pair.encapsulationKey,
+        randomness: unhex(m['randomness'] as String),
+      ))!;
+      expect(hex(enc.ciphertext), m['ciphertext']);
+      expect(hex(enc.sharedSecret), m['shared_secret']);
+      expect(
+        hex((await pair.decapsulate(enc.ciphertext))!),
+        m['shared_secret'],
+      );
+    }
+  });
+
+  test('the X-Wing key wrap (v3)', () async {
+    final c = load('key_wrap_v3.json')['case'] as Map<String, dynamic>;
+    final recipient = await DeviceIdentity.fromRecoveryPhrase(
+      c['recipient_phrase'] as String,
+      salt: c['recipient_salt'] as String,
+    );
+    expect(
+      hex((await recipient.publicKey).toBytes()),
+      c['recipient_public_key'],
+    );
+    expect(hex(recipient.kemPublicKey), c['recipient_kem_key']);
+    // ignore: invalid_use_of_visible_for_testing_member
+    final wrapped = await recipient.wrapForKemWithRandomness(
+      await recipient.publicKey,
+      recipient.kemPublicKey,
+      unhex(c['wrapped_key'] as String),
+      randomness: unhex(c['randomness'] as String),
+      gcmNonce: unhex(c['gcm_nonce'] as String),
+    );
+    expect(hex(wrapped), c['wrapped']);
+    expect(
+      hex(await recipient.unwrapKem(unhex(c['wrapped'] as String))),
+      c['wrapped_key'],
+    );
+  });
+
+  test('the ratchet root (v3)', () {
+    final c = load('ratchet_root_v3.json')['case'] as Map<String, dynamic>;
+    for (final swap in [false, true]) {
+      final a = (c['node_a'] as String, unhex(c['kem_a'] as String));
+      final b = (c['node_b'] as String, unhex(c['kem_b'] as String));
+      final (x, y) = swap ? (b, a) : (a, b);
+      final root = deriveRatchetRootV3(
+        groupKey: unhex(c['group_key'] as String),
+        sharedSecret: unhex(c['shared_secret'] as String),
+        ephemeralA: unhex(c['ephemeral_pub_${swap ? 'b' : 'a'}'] as String),
+        ephemeralB: unhex(c['ephemeral_pub_${swap ? 'a' : 'b'}'] as String),
+        nodeA: x.$1,
+        nodeB: y.$1,
+        kemA: x.$2,
+        kemB: y.$2,
+      );
+      expect(hex(root), c['root']);
+    }
+  });
+
+  test('the pairing box v3 key', () {
+    final c = load('pairing_box_v3.json')['case'] as Map<String, dynamic>;
+    expect(
+      hex(
+        pairingBoxV3Key(
+          c['app_id'] as String,
+          unhex(c['pake_secret'] as String),
+          unhex(c['kem_secret'] as String),
+        ),
+      ),
+      c['key'],
+    );
   });
 }
 

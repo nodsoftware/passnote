@@ -9,7 +9,12 @@ import 'dart:io';
 import 'package:cryptography/cryptography.dart'
     show KeyPairType, SimplePublicKey, X25519;
 import 'package:passnote/passnote.dart';
-import 'package:passnote/engine.dart' show RatchetSession, deriveRatchetRoot;
+import 'package:passnote/engine.dart'
+    show
+        RatchetSession,
+        deriveRatchetRoot,
+        deriveRatchetRootV3,
+        pairingBoxV3Key;
 import 'package:passnote_crypto/passnote_crypto.dart';
 
 String hex(List<int> bytes) =>
@@ -205,6 +210,105 @@ Future<void> main() async {
       'node_b': 'node-b',
       'root': hex(root),
       'low_side_send_keys': sendKeys,
+    },
+  });
+
+  // 7. X-Wing with fixed seeds and encapsulation randomness. The draft's own
+  // vectors are in xwing_draft.json, copied from the x-wing crate.
+  final xwingCases = <Map<String, Object>>[];
+  for (final seed in [0x10, 0x20]) {
+    final pair = await XWingKeyPair.fromSeed(bytesOf(32, seed));
+    final enc = (await xWingEncapsulate(
+      pair.encapsulationKey,
+      randomness: bytesOf(64, seed + 1),
+    ))!;
+    xwingCases.add({
+      'seed': hex(bytesOf(32, seed)),
+      'encapsulation_key': hex(pair.encapsulationKey),
+      'randomness': hex(bytesOf(64, seed + 1)),
+      'ciphertext': hex(enc.ciphertext),
+      'shared_secret': hex(enc.sharedSecret),
+    });
+  }
+  _write(out, 'xwing.json', {
+    'primitive':
+        'X-Wing (draft-connolly-cfrg-xwing-kem): seed -> SHAKE256 -> '
+        'ML-KEM-768 KeyGen_internal(d, z) and X25519; randomness[0..32] for '
+        'ML-KEM, [32..64] for X25519; ss = SHA3-256(ssM || ssX || ctX || pkX '
+        '|| "\\.//^\\")',
+    'cases': xwingCases,
+  });
+
+  // 8. X-Wing key wrap with fixed randomness and GCM nonce, to the recovery
+  // identity of case 5, whose X-Wing seed derives from the phrase too.
+  // ignore: invalid_use_of_visible_for_testing_member
+  final wrappedV3 = await recipient.wrapForKemWithRandomness(
+    await recipient.publicKey,
+    recipient.kemPublicKey,
+    bytesOf(32, 0x55),
+    randomness: bytesOf(64, 0x88),
+    gcmNonce: bytesOf(12, 0x77),
+  );
+  _write(out, 'key_wrap_v3.json', {
+    'primitive':
+        '(ct, ss) = X-Wing.Encapsulate(recipient X-Wing key) -> HKDF-SHA256('
+        'info="passnote-key-wrap-v3" || recipient public key (64)) -> '
+        'AES-256-GCM; encoding ct(1120) || nonce(12) || sealed || tag(16)',
+    'case': {
+      'recipient_phrase': mnemonic24,
+      'recipient_salt': 'vectors:v1',
+      'recipient_public_key': hex((await recipient.publicKey).toBytes()),
+      'recipient_kem_key': hex(recipient.kemPublicKey),
+      'wrapped_key': hex(bytesOf(32, 0x55)),
+      'randomness': hex(bytesOf(64, 0x88)),
+      'gcm_nonce': hex(bytesOf(12, 0x77)),
+      'wrapped': hex(wrappedV3),
+    },
+  });
+
+  // 9. The ratchet root of version 3, from the inputs of case 6 and two
+  // X-Wing secrets.
+  final rootV3 = deriveRatchetRootV3(
+    groupKey: bytesOf(32, 0x01),
+    sharedSecret: shared,
+    ephemeralA: pubA,
+    ephemeralB: pubB,
+    nodeA: 'node-b',
+    nodeB: 'node-a',
+    kemA: bytesOf(32, 0x0b),
+    kemB: bytesOf(32, 0x0a),
+  );
+  _write(out, 'ratchet_root_v3.json', {
+    'primitive':
+        'root = HKDF-SHA256(ikm = groupKey || shared || kem of the '
+        'lower node id || kem of the higher node id, info = '
+        '"passnote-ratchet-root-v3" || sorted node ids || sorted ephemeral '
+        'public keys)',
+    'case': {
+      'group_key': hex(bytesOf(32, 0x01)),
+      'shared_secret': hex(shared),
+      'ephemeral_pub_a': hex(pubA),
+      'ephemeral_pub_b': hex(pubB),
+      'node_a': 'node-a',
+      'node_b': 'node-b',
+      'kem_a': hex(bytesOf(32, 0x0a)),
+      'kem_b': hex(bytesOf(32, 0x0b)),
+      'root': hex(rootV3),
+    },
+  });
+
+  // 10. The key of the box v3 pairing grant.
+  _write(out, 'pairing_box_v3.json', {
+    'primitive':
+        'key = HKDF-SHA256(ikm = pakeSecret || kemSecret, info = '
+        '"passnote-pairing-box-v3/<appId>", length 32)',
+    'case': {
+      'app_id': 'vectors',
+      'pake_secret': hex(bytesOf(32, 0x31)),
+      'kem_secret': hex(bytesOf(32, 0x32)),
+      'key': hex(
+        pairingBoxV3Key('vectors', bytesOf(32, 0x31), bytesOf(32, 0x32)),
+      ),
     },
   });
 

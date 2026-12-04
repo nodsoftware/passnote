@@ -1,0 +1,9 @@
+{
+  "primitive": "key = HKDF-SHA256(ikm = pakeSecret || kemSecret, info = \"passnote-pairing-box-v3/<appId>\", length 32)",
+  "case": {
+    "app_id": "vectors",
+    "pake_secret": "31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a",
+    "kem_secret": "323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b",
+    "key": "cf2aab618e222b57f762bc399dea63049bf17d061ae81d9df984e2cd5bffa53d"
+  }
+}
