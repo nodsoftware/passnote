@@ -93,7 +93,8 @@ List<int> encodeMessage(ProtocolMessage msg) {
         :final deviceId,
         :final ephemeral,
         :final keyTag,
-        :final signature
+        :final signature,
+        :final kemCiphertext
       ):
       w
         ..byte(_tagRatchetHello)
@@ -103,6 +104,9 @@ List<int> encodeMessage(ProtocolMessage msg) {
         ..bytes(ephemeral)
         ..bytes(keyTag)
         ..bytes(signature);
+      // A trailing field an older decoder refuses: only a peer that offered
+      // `pq1` gets it.
+      if (kemCiphertext.isNotEmpty) w.bytes(kemCiphertext);
     case HandshakeMessage(
         :final node,
         :final versions,
@@ -196,14 +200,7 @@ ProtocolMessage? decodeMessage(List<int> bytes) {
           ],
         ),
       _tagPoke => const PokeMessage(),
-      _tagRatchetHello => RatchetHelloMessage(
-          node: r.string(),
-          to: r.string(),
-          deviceId: r.string(),
-          ephemeral: r.bytesField(),
-          keyTag: r.bytesField(),
-          signature: r.bytesField(),
-        ),
+      _tagRatchetHello => _readRatchetHello(r),
       _tagHandshake => HandshakeMessage(
           node: r.string(),
           versions: [
@@ -237,6 +234,28 @@ ProtocolMessage? decodeMessage(List<int> bytes) {
   } catch (_) {
     return null;
   }
+}
+
+/// A ratchet hello, with the X-Wing ciphertext when one trails it. An empty
+/// trailing field would encode back without it, so it is refused.
+RatchetHelloMessage? _readRatchetHello(_Reader r) {
+  final node = r.string();
+  final to = r.string();
+  final deviceId = r.string();
+  final ephemeral = r.bytesField();
+  final keyTag = r.bytesField();
+  final signature = r.bytesField();
+  final kemCiphertext = r.atEnd ? const <int>[] : r.bytesField();
+  if (!r.atEnd && kemCiphertext.isEmpty) return null;
+  return RatchetHelloMessage(
+    node: node,
+    to: to,
+    deviceId: deviceId,
+    ephemeral: ephemeral,
+    keyTag: keyTag,
+    signature: signature,
+    kemCiphertext: kemCiphertext,
+  );
 }
 
 // ---------------------------------------------------------------------------

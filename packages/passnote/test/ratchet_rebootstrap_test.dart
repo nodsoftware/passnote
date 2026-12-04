@@ -14,6 +14,8 @@ import 'dart:math';
 
 import 'package:passnote/passnote.dart';
 import 'package:passnote/engine.dart';
+import 'package:passnote/src/protocol/codec.dart' show encodeMessage;
+import 'package:passnote/src/protocol/messages.dart' show HandshakeMessage;
 import 'package:test/test.dart';
 
 const int _framePlain = 0x00;
@@ -169,6 +171,27 @@ void main() {
     final greeting = transport.plainTo(peer).firstOrNull;
     expect(greeting, isNotNull, reason: 'the node never greeted the peer');
     final room = greeting!.room;
+
+    // The peer answers with its handshake: a hello goes only to a peer whose
+    // handshake arrived, since what the hello holds depends on what the peer
+    // offered. The control cipher is a XOR whose key the greeting shows.
+    final k = greeting.bytes[1] ^ 0xAC;
+    final handshake = encodeMessage(HandshakeMessage(
+      node: peer,
+      versions: supportedWireVersions,
+      capabilities: const [],
+      devicePublicKey: null,
+    ));
+    transport.deliver(
+      peer,
+      Frame(room, [
+        _framePlain,
+        0xAC ^ k,
+        0xED ^ k,
+        ...handshake.map((b) => b ^ k),
+      ]),
+    );
+    await pumpEventQueue(times: 30);
 
     final before = transport.plainTo(peer).length;
 

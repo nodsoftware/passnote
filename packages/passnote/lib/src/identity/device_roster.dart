@@ -135,6 +135,9 @@ final class DeviceRecord extends DeviceRosterEntry {
   String get documentId => 'device:$deviceId';
 }
 
+/// The [WrappedGroupKey.scheme] of an X-Wing wrap.
+const String kWrapSchemeXWing = 'xwing';
+
 /// The group key, sealed to one device at one key epoch.
 final class WrappedGroupKey extends DeviceRosterEntry {
   /// Creates a wrap row. [signedBy] and [signature] are written by
@@ -144,9 +147,17 @@ final class WrappedGroupKey extends DeviceRosterEntry {
     required this.deviceId,
     required this.keyEpoch,
     required this.wrappedBytes,
+    this.scheme = '',
     this.signedBy = '',
     this.signature = const [],
   });
+
+  /// `''` for an X25519 wrap (`passnote-key-wrap-v2`), [kWrapSchemeXWing] for
+  /// an X-Wing wrap (`passnote-key-wrap-v3`). The signature covers it.
+  final String scheme;
+
+  /// Whether this is an X-Wing wrap.
+  bool get isXWing => scheme == kWrapSchemeXWing;
 
   /// The device this wrap is sealed to.
   final String deviceId;
@@ -165,6 +176,89 @@ final class WrappedGroupKey extends DeviceRosterEntry {
 
   @override
   String get documentId => 'wrap:$deviceId:$keyEpoch';
+}
+
+/// A device's X-Wing encapsulation key, signed by the device itself. A member
+/// with one gets X-Wing wraps of the group key.
+final class KemRecord extends DeviceRosterEntry {
+  /// Creates a `kem` row.
+  const KemRecord({
+    required this.deviceId,
+    required this.kemKey,
+    this.signature = const [],
+  });
+
+  /// The row of [identity]'s own X-Wing key, signed by it, or `null` when it
+  /// has none.
+  static Future<KemRecord?> ownOf(Identity identity) async {
+    if (identity is! PostQuantumIdentity) return null;
+    final kemKey = identity.kemPublicKey;
+    if (kemKey.isEmpty) return null;
+    final unsigned = KemRecord(deviceId: identity.deviceId, kemKey: kemKey);
+    return KemRecord(
+      deviceId: unsigned.deviceId,
+      kemKey: kemKey,
+      signature: await identity.sign(DeviceRoster._payload(unsigned)),
+    );
+  }
+
+  /// Whether [identity] can encapsulate to the key, and the device with
+  /// [publicKey] signed the row.
+  Future<bool> verifies(Identity identity, DevicePublicKey publicKey) async =>
+      signature.isNotEmpty &&
+      identity is PostQuantumIdentity &&
+      identity.fingerprintOf(publicKey) == deviceId &&
+      await identity.kemKeyIsValid(kemKey) &&
+      await identity.verify(
+        DeviceRoster._payload(this),
+        signature: signature,
+        signer: publicKey,
+      );
+
+  /// The device fingerprint.
+  final String deviceId;
+
+  /// The 1216-byte X-Wing encapsulation key.
+  final List<int> kemKey;
+
+  @override
+  String get signedBy => deviceId;
+
+  @override
+  final List<int> signature;
+
+  @override
+  String get documentId => 'kem:$deviceId';
+}
+
+/// How far a database has moved to post-quantum key exchange.
+class PostQuantumStatus {
+  /// A status from its parts.
+  const PostQuantumStatus({
+    this.keyEpoch = 0,
+    this.membersWithoutKemKey = const [],
+    this.membersWithClassicalWrap = const [],
+  });
+
+  /// The key epoch the status describes.
+  final int keyEpoch;
+
+  /// The non-revoked members without a valid X-Wing key: devices that run an
+  /// older Passnote, and recovery phrases enabled before the upgrade.
+  final List<String> membersWithoutKemKey;
+
+  /// The non-revoked members whose wrap of the current group key is an X25519
+  /// wrap.
+  final List<String> membersWithClassicalWrap;
+
+  /// Whether every member has an X-Wing key and only X-Wing wraps carry the
+  /// current group key.
+  bool get isComplete =>
+      membersWithoutKemKey.isEmpty && membersWithClassicalWrap.isEmpty;
+
+  @override
+  String toString() => 'PostQuantumStatus(epoch $keyEpoch, without key: '
+      '$membersWithoutKemKey, X25519 wrap: $membersWithClassicalWrap)';
 }
 
 /// A record that the group key was rotated to [keyEpoch], excluding
@@ -227,8 +321,16 @@ final Codec<DeviceRosterEntry> deviceRosterCodec = JsonCodec<DeviceRosterEntry>(
         'kind': 'wrap',
         'deviceId': e.deviceId,
         'keyEpoch': e.keyEpoch,
+        if (e.scheme.isNotEmpty) 'scheme': e.scheme,
         'wrappedBytes': base64.encode(e.wrappedBytes),
         'signedBy': e.signedBy,
+        'signature': base64.encode(e.signature),
+      },
+    KemRecord() => {
+        'id': e.documentId,
+        'kind': 'kem',
+        'deviceId': e.deviceId,
+        'kemKey': base64.encode(e.kemKey),
         'signature': base64.encode(e.signature),
       },
     KeyRotation() => {
@@ -255,7 +357,17 @@ final Codec<DeviceRosterEntry> deviceRosterCodec = JsonCodec<DeviceRosterEntry>(
         deviceId: m['deviceId'] as String,
         keyEpoch: (m['keyEpoch'] as num).toInt(),
         wrappedBytes: base64.decode(m['wrappedBytes'] as String),
+        scheme: switch (m['scheme'] as String?) {
+          null || '' => '',
+          kWrapSchemeXWing => kWrapSchemeXWing,
+          final other => throw FormatException('unknown wrap scheme: $other'),
+        },
         signedBy: (m['signedBy'] as String?) ?? '',
+        signature: base64.decode((m['signature'] as String?) ?? ''),
+      ),
+    'kem' => KemRecord(
+        deviceId: m['deviceId'] as String,
+        kemKey: base64.decode(m['kemKey'] as String),
         signature: base64.decode((m['signature'] as String?) ?? ''),
       ),
     'rotation' => KeyRotation(
@@ -277,7 +389,11 @@ class _RosterView {
     required this.records,
     required this.wraps,
     required this.revoked,
+    required this.kemKeys,
   });
+
+  /// The X-Wing key of each member that published a valid one.
+  final Map<String, List<int>> kemKeys;
 
   /// One validated [DeviceRecord] per known device id.
   final Map<String, DeviceRecord> records;
@@ -360,6 +476,24 @@ class DeviceRoster {
   /// Upper bound on [_verifyCache] entries.
   static const int _verifyCacheCap = 512;
 
+  /// Memoised X-Wing key checks, keyed by the key in base64. A check runs an
+  /// ML-KEM encapsulation, and [_validate] runs on every hello. Bounded like
+  /// [_verifyCache].
+  final Map<String, bool> _kemKeyCache = {};
+
+  Future<bool> _kemKeyIsValid(
+      PostQuantumIdentity identity, List<int> key) async {
+    final cacheKey = _b64(key);
+    final cached = _kemKeyCache[cacheKey];
+    if (cached != null) return cached;
+    final ok = await identity.kemKeyIsValid(key);
+    if (_kemKeyCache.length >= _verifyCacheCap) {
+      _kemKeyCache.remove(_kemKeyCache.keys.first);
+    }
+    _kemKeyCache[cacheKey] = ok;
+    return ok;
+  }
+
   /// Completes when the roster collection's initial load has finished.
   Future<void> get ready => _collection.ready;
 
@@ -389,12 +523,19 @@ class DeviceRoster {
           row.revoked.toString(),
           row.signedBy,
         ],
+      // The tag puts the scheme under the signature: a row stripped of its
+      // `scheme` field fails its check.
       WrappedGroupKey() => [
-          'passnote-roster-wrap-v1',
+          row.isXWing ? 'passnote-roster-wrap-v2' : 'passnote-roster-wrap-v1',
           row.deviceId,
           row.keyEpoch.toString(),
           _b64(row.wrappedBytes),
           row.signedBy,
+        ],
+      KemRecord() => [
+          'passnote-roster-kem-v1',
+          row.deviceId,
+          _b64(row.kemKey),
         ],
       KeyRotation() => [
           'passnote-roster-rotation-v1',
@@ -463,12 +604,14 @@ class DeviceRoster {
       deviceId: wrap.deviceId,
       keyEpoch: wrap.keyEpoch,
       wrappedBytes: wrap.wrappedBytes,
+      scheme: wrap.scheme,
       signedBy: identity.deviceId,
     );
     return WrappedGroupKey(
       deviceId: unsigned.deviceId,
       keyEpoch: unsigned.keyEpoch,
       wrappedBytes: unsigned.wrappedBytes,
+      scheme: unsigned.scheme,
       signedBy: unsigned.signedBy,
       signature: await identity.sign(_payload(unsigned)),
     );
@@ -513,6 +656,7 @@ class DeviceRoster {
         return byEpoch != 0 ? byEpoch : a.byDeviceId.compareTo(b.byDeviceId);
       });
     final wraps = rows.whereType<WrappedGroupKey>().toList();
+    final kems = rows.whereType<KemRecord>().toList();
 
     final pinSnapshot = _pinFingerprint();
 
@@ -632,6 +776,20 @@ class DeviceRoster {
       if (signerKey == null || _revoked.contains(wrap.signedBy)) continue;
       if (await _verifyRow(wrap, signerKey)) validWraps.add(wrap);
     }
+    // An X-Wing key counts when its own device, a member in good standing,
+    // signed it.
+    final kemKeys = <String, List<int>>{};
+    final identity = _identity;
+    if (identity is PostQuantumIdentity) {
+      for (final kem in kems) {
+        final record = validRecords[kem.deviceId];
+        if (record == null || _revoked.contains(kem.deviceId)) continue;
+        if (!await _kemKeyIsValid(identity, kem.kemKey)) continue;
+        if (await _verifyRow(kem, record.publicKey)) {
+          kemKeys[kem.deviceId] = kem.kemKey;
+        }
+      }
+    }
 
     if (_pinFingerprint() != pinSnapshot) await _persistPins();
 
@@ -639,6 +797,7 @@ class DeviceRoster {
       records: validRecords,
       wraps: validWraps,
       revoked: Set.unmodifiable(_revoked),
+      kemKeys: kemKeys,
     );
   }
 
@@ -739,13 +898,50 @@ class DeviceRoster {
     final keys = <List<int>>[];
     for (final wrap in mine) {
       try {
-        keys.add(
-            await _identity.unwrap(WrappedKey.fromBytes(wrap.wrappedBytes)));
+        keys.add(await _open(_identity, wrap));
       } catch (_) {
         // A wrap this device cannot open helps nothing here.
       }
     }
     return keys;
+  }
+
+  /// The X-Wing key of [deviceId] when it is a validated, non-revoked member
+  /// that published a valid one.
+  Future<List<int>?> memberKemKey(String deviceId) async =>
+      (await _validate()).kemKeys[deviceId];
+
+  /// How far this database has moved to post-quantum key exchange.
+  Future<PostQuantumStatus> postQuantumStatus() async =>
+      _statusOf(await _validate());
+
+  PostQuantumStatus _statusOf(_RosterView view) {
+    final without = <String>[];
+    final classical = <String>[];
+    for (final id in view.records.keys) {
+      if (view.revoked.contains(id)) continue;
+      if (!view.kemKeys.containsKey(id)) without.add(id);
+      if (view.wraps
+          .any((w) => w.deviceId == id && w.keyEpoch == _epoch && !w.isXWing)) {
+        classical.add(id);
+      }
+    }
+    return PostQuantumStatus(
+      keyEpoch: _epoch,
+      membersWithoutKemKey: without,
+      membersWithClassicalWrap: classical,
+    );
+  }
+
+  /// Opens [wrap] with [identity], by its scheme.
+  static Future<List<int>> _open(Identity identity, WrappedGroupKey wrap) {
+    if (!wrap.isXWing) {
+      return identity.unwrap(WrappedKey.fromBytes(wrap.wrappedBytes));
+    }
+    if (identity is! PostQuantumIdentity) {
+      throw StateError('an X-Wing wrap needs an identity with an X-Wing key');
+    }
+    return identity.unwrapKem(wrap.wrappedBytes);
   }
 
   /// `true` while no device has founded the group key yet (no validated wrap
@@ -913,8 +1109,7 @@ class DeviceRoster {
     }
 
     final latest = myWraps.last;
-    _groupKey =
-        await _identity.unwrap(WrappedKey.fromBytes(latest.wrappedBytes));
+    _groupKey = await _open(_identity, latest);
     _epoch = latest.keyEpoch;
     return _state = DeviceState.ready;
   }
@@ -923,7 +1118,10 @@ class DeviceRoster {
   /// for, and — if a revoked device still holds a usable wrap at the live epoch
   /// (which happens when two revocations raced) — perform one more rotation to
   /// close that gap. Only the lowest-id non-revoked device re-rotates, so the
-  /// process is deterministic and terminates.
+  /// process is deterministic and terminates. The elected rotator also
+  /// rotates once every member has an X-Wing key but an X25519 wrap still
+  /// carries the live key, which completes the move to post-quantum key
+  /// exchange.
   ///
   /// Returns the new group key when it changed, else `null`.
   Future<List<int>?> reconcile() async {
@@ -939,7 +1137,11 @@ class DeviceRoster {
         .where((w) => w.keyEpoch == _epoch && view.revoked.contains(w.deviceId))
         .map((w) => w.deviceId)
         .toSet();
-    if (leakers.isNotEmpty && _isElectedRotator(view)) {
+    final status = _statusOf(view);
+    final upgrade = status.membersWithoutKemKey.isEmpty &&
+        status.membersWithClassicalWrap.isNotEmpty &&
+        await KemRecord.ownOf(_identity) != null;
+    if ((leakers.isNotEmpty || upgrade) && _isElectedRotator(view)) {
       await _rotateExcluding(view);
     }
     return _sameKey(before, _groupKey) ? null : _groupKey;
@@ -967,8 +1169,11 @@ class DeviceRoster {
       revokedDeviceId: '',
       keyDigest: _digest8(groupKey),
     )));
+    final myKem = await KemRecord.ownOf(_identity);
+    if (myKem != null) await _collection.put(myKem);
     await _writeWrap(
       publicKey: me,
+      kemKey: myKem?.kemKey,
       deviceId: _identity.deviceId,
       label: label,
       groupKey: groupKey,
@@ -985,14 +1190,31 @@ class DeviceRoster {
   /// Adds [peer] to the roster and seals the current group key to it. Callable
   /// only from [DeviceState.ready]. Used by the pairing flow once a new device
   /// has been authenticated.
-  Future<void> admit(DevicePublicKey peer, {required String label}) async {
+  ///
+  /// With [kem], the peer's X-Wing key signed by the peer, the roster gets the
+  /// peer's `kem` row and the wrap is an X-Wing wrap. A [kem] that does not
+  /// verify is left out.
+  Future<void> admit(
+    DevicePublicKey peer, {
+    required String label,
+    KemRecord? kem,
+  }) async {
     final key = groupKey;
     if (key == null) {
       throw StateError('This device does not hold the group key.');
     }
+    final deviceId = _identity.fingerprintOf(peer);
+    List<int>? kemKey;
+    if (kem != null && await kem.verifies(_identity, peer)) {
+      await _collection.put(kem);
+      kemKey = kem.kemKey;
+    } else {
+      kemKey = (await _validate()).kemKeys[deviceId];
+    }
     await _writeWrap(
       publicKey: peer,
-      deviceId: _identity.fingerprintOf(peer),
+      kemKey: kemKey,
+      deviceId: deviceId,
       label: label,
       groupKey: key,
       epoch: _epoch,
@@ -1023,14 +1245,16 @@ class DeviceRoster {
     if (wraps.isEmpty) return false;
 
     final latest = wraps.last;
-    final groupKey =
-        await recovery.unwrap(WrappedKey.fromBytes(latest.wrappedBytes));
+    final groupKey = await _open(recovery, latest);
     _groupKey = groupKey;
     _epoch = latest.keyEpoch;
     _state = DeviceState.ready;
 
+    final myKem = await KemRecord.ownOf(_identity);
+    if (myKem != null) await _collection.put(myKem);
     await _writeWrap(
       publicKey: await _identity.publicKey,
+      kemKey: myKem?.kemKey,
       deviceId: _identity.deviceId,
       label: label,
       groupKey: groupKey,
@@ -1056,6 +1280,32 @@ class DeviceRoster {
     _revoked.add(deviceId);
     await _persistPins();
     await _rotateExcluding(view, newlyRevoked: deviceId);
+    return _groupKey!;
+  }
+
+  /// Writes this device's `kem` row when the roster lacks it or holds another
+  /// key, and this device is a member in good standing. Returns whether it
+  /// wrote.
+  Future<bool> publishKemKey() async {
+    if (_state != DeviceState.ready) return false;
+    final record = await KemRecord.ownOf(_identity);
+    if (record == null) return false;
+    final view = await _validate();
+    if (!view.records.containsKey(record.deviceId)) return false;
+    final current = view.kemKeys[record.deviceId];
+    if (current != null && _sameKey(current, record.kemKey)) return false;
+    await _collection.put(record);
+    return true;
+  }
+
+  /// Rotates the group key to the next epoch without a revocation, and seals
+  /// it to every member, with X-Wing where the member has a key. Returns the
+  /// new key.
+  Future<List<int>> rotate() async {
+    if (_state != DeviceState.ready) {
+      throw StateError('This device does not hold the group key.');
+    }
+    await _rotateExcluding(await _validate());
     return _groupKey!;
   }
 
@@ -1094,15 +1344,13 @@ class DeviceRoster {
     for (final device in view.records.values) {
       if (view.revoked.contains(device.deviceId)) continue;
       if (device.deviceId == newlyRevoked) continue;
-      final wrapped = await _identity.wrapFor(
-        DevicePublicKey.fromBytes(device.publicKey),
-        newKey,
-      );
-      await _collection.put(await _signWrap(WrappedGroupKey(
+      await _collection.put(await _sealedWrap(
+        publicKey: DevicePublicKey.fromBytes(device.publicKey),
+        kemKey: view.kemKeys[device.deviceId],
         deviceId: device.deviceId,
-        keyEpoch: nextEpoch,
-        wrappedBytes: wrapped.toBytes(),
-      )));
+        groupKey: newKey,
+        epoch: nextEpoch,
+      ));
     }
     await _collection.put(await _signRotation(KeyRotation(
       keyEpoch: nextEpoch,
@@ -1152,26 +1400,55 @@ class DeviceRoster {
     ];
   }
 
+  /// The signed wrap row of [groupKey] for one device: an X-Wing wrap with
+  /// [kemKey], else an X25519 wrap.
+  Future<WrappedGroupKey> _sealedWrap({
+    required DevicePublicKey publicKey,
+    required List<int>? kemKey,
+    required String deviceId,
+    required List<int> groupKey,
+    required int epoch,
+    Identity? signer,
+  }) async {
+    final sealing = signer ?? _identity;
+    final WrappedGroupKey wrap;
+    if (kemKey != null) {
+      if (sealing is! PostQuantumIdentity) {
+        throw StateError('an X-Wing wrap needs an identity with an X-Wing key');
+      }
+      wrap = WrappedGroupKey(
+        deviceId: deviceId,
+        keyEpoch: epoch,
+        wrappedBytes: await sealing.wrapForKem(publicKey, kemKey, groupKey),
+        scheme: kWrapSchemeXWing,
+      );
+    } else {
+      wrap = WrappedGroupKey(
+        deviceId: deviceId,
+        keyEpoch: epoch,
+        wrappedBytes: (await sealing.wrapFor(publicKey, groupKey)).toBytes(),
+      );
+    }
+    return _signWrap(wrap, signer: signer);
+  }
+
   Future<void> _writeWrap({
     required DevicePublicKey publicKey,
+    required List<int>? kemKey,
     required String deviceId,
     required String label,
     required List<int> groupKey,
     required int epoch,
     Identity? signer,
   }) async {
-    final signingIdentity = signer ?? _identity;
-    final wrapped = await signingIdentity.wrapFor(publicKey, groupKey);
-    await _collection.put(
-      await _signWrap(
-        WrappedGroupKey(
-          deviceId: deviceId,
-          keyEpoch: epoch,
-          wrappedBytes: wrapped.toBytes(),
-        ),
-        signer: signer,
-      ),
-    );
+    await _collection.put(await _sealedWrap(
+      publicKey: publicKey,
+      kemKey: kemKey,
+      deviceId: deviceId,
+      groupKey: groupKey,
+      epoch: epoch,
+      signer: signer,
+    ));
     await _collection.put(
       await _signRecord(
         DeviceRecord(

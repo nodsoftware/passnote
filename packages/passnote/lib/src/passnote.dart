@@ -343,7 +343,7 @@ class Passnote {
     Pake? pake,
     Future<Identity> Function(String phrase, String salt)? recoveryIdentity,
     List<int> wireVersions = supportedWireVersions,
-    List<String> wireCapabilities = const [reconCapability],
+    List<String> wireCapabilities = const [reconCapability, pqCapability],
   })  : _config = config,
         _engineFactory = engineFactory,
         _identity = identity,
@@ -862,8 +862,8 @@ class Passnote {
     }
     return coordinator.arm(
       rosterKey: rosterKey,
-      onAdmit: (joiner) async {
-        await db.admitDevice(joiner, label: joinerLabel);
+      onAdmit: (joiner, kem) async {
+        await db.admitDevice(joiner, label: joinerLabel, kem: kem);
         return db.exportRosterPins();
       },
     );
@@ -971,7 +971,11 @@ class Passnote {
     }
     final words = _mnemonicGenerator(24);
     final recovery = await derive(words.join(' '), _config.salt);
-    await db.admitDevice(await recovery.publicKey, label: label);
+    await db.admitDevice(
+      await recovery.publicKey,
+      label: label,
+      kem: await KemRecord.ownOf(recovery),
+    );
     return words;
   }
 
@@ -1078,6 +1082,7 @@ class Passnote {
       roomTag: _roomTag,
       send: _transport.send,
       peers: () => _connectedPeers,
+      identity: _identity,
     );
   }
 
@@ -1320,7 +1325,7 @@ Future<Passnote> passnoteLowLevel({
   Pake? pake,
   Future<Identity> Function(String phrase, String salt)? recoveryIdentity,
   List<int> wireVersions = supportedWireVersions,
-  List<String> wireCapabilities = const [reconCapability],
+  List<String> wireCapabilities = const [reconCapability, pqCapability],
 }) async {
   final nodeId = generateNodeId();
 

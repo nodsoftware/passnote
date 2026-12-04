@@ -26,9 +26,12 @@ export 'src/identity/device_roster.dart'
         DeviceRecord,
         DeviceRosterEntry,
         DeviceState,
+        KemRecord,
         KeyRotation,
+        PostQuantumStatus,
         WrappedGroupKey,
-        kDeviceCollection;
+        kDeviceCollection,
+        kWrapSchemeXWing;
 export 'src/merge_strategies.dart';
 export 'src/ports/cipher.dart';
 export 'src/ports/crdt_table.dart';
