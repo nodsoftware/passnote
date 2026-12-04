@@ -15,12 +15,18 @@ independent implementation a concrete target.
 | `key_wrap.json` | The X25519 → HKDF-SHA256 → AES-256-GCM key wrap (`passnote-key-wrap-v2`, bound to the ephemeral and recipient keys) with a fixed ephemeral seed and GCM nonce, recipient derived from a recorded recovery phrase. |
 | `key_wrap_v1.json` | Frozen: a wrap under the 1.0 derivation (`passnote-key-wrap-v1`, recipient key only), asserted to still open. Not regenerated. |
 | `ratchet.json` | The ephemeral X25519 agreement from fixed seeds, the session root derived from it and the group key, and the first message keys of the send chain. |
+| `xwing_draft.json` | X-Wing (X25519 + ML-KEM-768, draft-connolly-cfrg-xwing-kem): the draft's vectors as the RustCrypto `x-wing` crate ships them. Not regenerated. |
+| `xwing.json` | X-Wing key pairs from fixed seeds, and encapsulations with fixed randomness. |
+| `key_wrap_v3.json` | The X-Wing key wrap (`passnote-key-wrap-v3`): X-Wing encapsulation, HKDF-SHA256 bound to the recipient's public key, AES-256-GCM, with fixed randomness and GCM nonce, recipient derived from a recorded recovery phrase. |
+| `ratchet_root_v3.json` | The session root of a version 3 hello pair: the v2 inputs and the two X-Wing secrets, ordered by node id. |
+| `pairing_box_v3.json` | The key of the pairing grant under the PAKE secret and the X-Wing secret together. |
 
 ## Reproducing independently
 
 Each file's `primitive` field states the exact construction and parameters.
 Randomness is fixed through test-only seams (`encryptWithNonce`,
-`wrapForWithEphemeralSeed`, the SPAKE2 `scalarOverride`); production paths
+`wrapForWithEphemeralSeed`, `wrapForKemWithRandomness`, the `randomness` of
+`xWingEncapsulate`, the SPAKE2 `scalarOverride`); production paths
 always use fresh randomness. An independent implementation that follows the
 stated construction must reproduce every output byte for byte.
 

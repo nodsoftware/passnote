@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- `DeviceIdentity` implements `PostQuantumIdentity`: an X-Wing key whose
+  32-byte seed is stored at `kemEntryKey(entryKey)` (`<entryKey>/kem`). An
+  identity stored before has one made on its next `load`. A recovery
+  identity derives its seed from the phrase. `DeviceIdentity.fromBlob`,
+  `toBlob`, `withKemSeed` and `kemSeed`.
+- X-Wing (`XWingKeyPair`, `xWingEncapsulate`, `isValidXWingKey`) on
+  `pqcrypto`'s ML-KEM-768, refusing a low-order X25519 part.
+- The X-Wing key wrap (`passnote-key-wrap-v3`): `wrapForKem`, `unwrapKem`.
+- Vectors: `xwing_draft.json`, `xwing.json`, `key_wrap_v3.json`,
+  `ratchet_root_v3.json`, `pairing_box_v3.json`.
+- New dependency: `pqcrypto`. The package needs Dart 3.10.
+
 ## 1.2.0
 
 - `deriveKey`, `deriveKeyPbkdf2` and `deriveRecoverySecret` use

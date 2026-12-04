@@ -160,10 +160,10 @@ Each of these is a deliberate scope decision, stated with its reason.
 | Symmetric cipher | XChaCha20-Poly1305 (24-byte random nonce, 16-byte tag) |
 | Frame layout | `nonce ‖ ciphertext ‖ tag` |
 | Passphrase KDF | BIP39 seed, then Argon2id (19 MiB, 2 passes, 1 lane); PBKDF2-HMAC-SHA256 available for FIPS |
-| Device identity | X25519 (key agreement) + Ed25519 (signatures) |
-| Key wrap | X25519 ephemeral agreement, HKDF-SHA256 bound to both public keys, AES-256-GCM; low-order points refused |
-| Pairing | SPAKE2 over P-256 (RFC 9382), nine-digit one-time code, HKDF-derived channel key |
-| Session | Ephemeral X25519 per connection, Ed25519-signed by each device; root HKDF-SHA256(group key ‖ agreement) |
+| Device identity | X25519 (key agreement) + Ed25519 (signatures) + an X-Wing key (X25519 + ML-KEM-768), published in a self-signed roster row |
+| Key wrap | To a member with an X-Wing key: X-Wing encapsulation, HKDF-SHA256 bound to the recipient's public key, AES-256-GCM. Otherwise X25519 ephemeral agreement, HKDF-SHA256 bound to both public keys, AES-256-GCM. Low-order points refused |
+| Pairing | SPAKE2 over P-256 (RFC 9382), nine-digit one-time code, HKDF-derived channel key; the grant also under an X-Wing secret when both devices have X-Wing keys |
+| Session | Ephemeral X25519 per connection, Ed25519-signed by each device; root HKDF-SHA256(group key ‖ agreement), plus an X-Wing secret from each side when both offer `pq1` |
 | Forward secrecy | Ephemeral keys wiped at session start, then an HMAC-SHA256 hash-chain ratchet, one key per frame |
 | Roster rows | Ed25519 signature per row, trust chain from the founder |
 | At rest | SQLCipher (whole-file), `cipher_version`-verified on open |
@@ -196,6 +196,17 @@ Every primitive is pinned by published known-answer
 - Revoke lost devices promptly, from any surviving device, and rotate the
   passphrase afterwards if the device may be in hostile hands.
 - Do not log plaintext documents or derived keys.
+- **Post-quantum key exchange (1.3).** A recording of today's traffic and
+  roster could be opened by a quantum computer later. From 1.3 every device
+  has an X-Wing key, and group keys, pairing grants and session roots use it
+  when both sides have one. A group key once wrapped with X25519 alone stays
+  exposed to such a recording, so the move ends with a rotation:
+  `Database.postQuantumStatus()` names the members without an X-Wing key and
+  the X25519 wraps of the current key, and once every member has a key the
+  device with the lowest id rotates on its own (`Database.rotateGroupKey()`
+  does it at once). A recovery phrase enabled before 1.3 has no X-Wing key:
+  enable recovery again and revoke the old phrase. Signatures stay Ed25519:
+  forging one needs a quantum computer at the time of the attack.
 
 ## Reporting a vulnerability
 
