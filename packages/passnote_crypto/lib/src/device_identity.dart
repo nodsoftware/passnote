@@ -7,6 +7,11 @@ import 'package:cryptography/cryptography.dart';
 import 'package:meta/meta.dart';
 
 import 'key_derivation.dart';
+import 'xwing.dart';
+
+/// The key-store entry of the X-Wing seed that goes with the identity blob
+/// at [entryKey]: `<entryKey>/kem`.
+String kemEntryKey(String entryKey) => '$entryKey/kem';
 
 /// Default [Identity]: an X25519 key-exchange keypair and an Ed25519 signing
 /// keypair, generated once and then kept in the injected [KeyStore].
@@ -21,39 +26,76 @@ import 'key_derivation.dart';
 ///   short enough for a pairing UI, wide enough not to collide.
 ///
 /// Persistence is one [KeyStore] entry holding a 128-byte blob:
-/// `x25519Pub ‖ x25519Priv ‖ ed25519Pub ‖ ed25519Priv`.
-class DeviceIdentity implements Identity {
+/// `x25519Pub ‖ x25519Priv ‖ ed25519Pub ‖ ed25519Priv`. Next to it, at
+/// [kemEntryKey], the key store holds the 32-byte seed of the device's X-Wing
+/// key. An X-Wing wrap ([wrapForKem], `passnote-key-wrap-v3`) encapsulates to
+/// that key, then HKDF-SHA256 bound to the recipient's public key, then
+/// AES-256-GCM.
+class DeviceIdentity implements PostQuantumIdentity {
   DeviceIdentity._(
     this._keyExchangeKeyPair,
     this._signingKeyPair,
     this._publicKey,
+    this._kem,
   ) : deviceId = _fingerprint(_publicKey);
 
   /// Loads this device's identity from [keyStore], generating and storing a new
-  /// one under [entryKey] the first time.
+  /// one under [entryKey] the first time. An identity stored without an
+  /// X-Wing seed, by Passnote before 1.3.0, gets a fresh one at
+  /// [kemEntryKey].
   static Future<DeviceIdentity> load({
     required KeyStore keyStore,
     String entryKey = 'passnote/device-identity',
   }) async {
     final stored = await keyStore.getKey(entryKey);
-    if (stored != null) return _fromBlob(stored);
-
-    final identity = await generate();
-    await keyStore.setKey(entryKey, identity._toBlob());
-    return identity;
+    final DeviceIdentity classical;
+    if (stored != null) {
+      classical = await _fromBlob(stored);
+    } else {
+      classical = await _generateClassical();
+      await keyStore.setKey(entryKey, classical._toBlob());
+    }
+    final kemEntry = kemEntryKey(entryKey);
+    final seed = await keyStore.getKey(kemEntry);
+    if (seed != null) return classical.withKemSeed(seed);
+    final kem = await XWingKeyPair.generate();
+    await keyStore.setKey(kemEntry, kem.seed);
+    return classical._withKem(kem);
   }
 
-  /// Generates a fresh identity without touching any [KeyStore]. Use [load] for
-  /// the normal persistent path.
-  static Future<DeviceIdentity> generate() async {
+  /// Generates a fresh identity with an X-Wing key, without touching any
+  /// [KeyStore]. Use [load] for the normal persistent path.
+  static Future<DeviceIdentity> generate() async =>
+      (await _generateClassical())._withKem(await XWingKeyPair.generate());
+
+  static Future<DeviceIdentity> _generateClassical() async {
     final kx = await (await X25519().newKeyPair()).extract();
     final signing = await (await Ed25519().newKeyPair()).extract();
     final publicKey = DevicePublicKey(
       keyExchange: kx.publicKey.bytes,
       signing: signing.publicKey.bytes,
     );
-    return DeviceIdentity._(kx, signing, publicKey);
+    return DeviceIdentity._(kx, signing, publicKey, null);
   }
+
+  /// Reads the 128-byte blob that [load] stores. The identity has no X-Wing
+  /// key until [withKemSeed].
+  static Future<DeviceIdentity> fromBlob(List<int> blob) => _fromBlob(blob);
+
+  /// The 128-byte blob for the key store.
+  List<int> toBlob() => _toBlob();
+
+  DeviceIdentity _withKem(XWingKeyPair kem) =>
+      DeviceIdentity._(_keyExchangeKeyPair, _signingKeyPair, _publicKey, kem);
+
+  /// This identity with the X-Wing key of a 32-byte [seed], as stored at
+  /// [kemEntryKey].
+  Future<DeviceIdentity> withKemSeed(List<int> seed) async =>
+      _withKem(await XWingKeyPair.fromSeed(seed));
+
+  /// The 32-byte seed of the X-Wing key, or `null` for an identity read from
+  /// a blob alone.
+  List<int>? get kemSeed => _kem?.seed;
 
   /// Derives the deterministic identity behind a recovery [phrase]: the same
   /// phrase and app [salt] always produce the same keypairs, so a wrap sealed
@@ -79,7 +121,10 @@ class DeviceIdentity implements Identity {
       keyExchange: kx.publicKey.bytes,
       signing: signing.publicKey.bytes,
     );
-    return DeviceIdentity._(kx, signing, publicKey);
+    final kem = await XWingKeyPair.fromSeed(
+      seedFor('passnote-recovery-kem-v1'),
+    );
+    return DeviceIdentity._(kx, signing, publicKey, kem);
   }
 
   static Future<DeviceIdentity> _fromBlob(List<int> blob) async {
@@ -104,9 +149,11 @@ class DeviceIdentity implements Identity {
         type: KeyPairType.ed25519,
       ),
       DevicePublicKey(keyExchange: kxPub, signing: sigPub),
+      null,
     );
   }
 
+  final XWingKeyPair? _kem;
   final SimpleKeyPairData _keyExchangeKeyPair;
   final SimpleKeyPairData _signingKeyPair;
   final DevicePublicKey _publicKey;
@@ -262,6 +309,100 @@ class DeviceIdentity implements Identity {
     info: ephemeral == null
         ? [...utf8.encode('passnote-key-wrap-v1'), ...recipient]
         : [...utf8.encode('passnote-key-wrap-v2'), ...ephemeral, ...recipient],
+  );
+
+  /// The X-Wing key, or throws when this identity was read from a blob alone.
+  XWingKeyPair get _requireKem =>
+      _kem ?? (throw StateError('this identity has no X-Wing key'));
+
+  /// An identity read from a blob alone has none; Passnote then falls back
+  /// to X25519. Returns an empty list in that case.
+  @override
+  List<int> get kemPublicKey => _kem?.encapsulationKey ?? const [];
+
+  @override
+  Future<bool> kemKeyIsValid(List<int> kemKey) => isValidXWingKey(kemKey);
+
+  @override
+  Future<KemEncapsulation> kemEncapsulate(List<int> kemKey) async =>
+      await xWingEncapsulate(kemKey) ??
+      (throw ArgumentError.value(kemKey, 'kemKey', 'not a valid X-Wing key'));
+
+  @override
+  Future<List<int>> kemDecapsulate(List<int> ciphertext) async =>
+      await _requireKem.decapsulate(ciphertext) ??
+      (throw StateError('the X-Wing ciphertext does not decapsulate'));
+
+  @override
+  Future<List<int>> wrapForKem(
+    DevicePublicKey peer,
+    List<int> kemKey,
+    List<int> key,
+  ) => wrapForKemWithRandomness(peer, kemKey, key);
+
+  /// [wrapForKem] with fixed encapsulation [randomness] and [gcmNonce], for
+  /// the known-answer vectors only.
+  @visibleForTesting
+  Future<List<int>> wrapForKemWithRandomness(
+    DevicePublicKey peer,
+    List<int> kemKey,
+    List<int> key, {
+    List<int>? randomness,
+    List<int>? gcmNonce,
+  }) async {
+    final encapsulated =
+        await xWingEncapsulate(kemKey, randomness: randomness) ??
+        (throw ArgumentError.value(kemKey, 'kemKey', 'not a valid X-Wing key'));
+    final wrapKey = await _deriveKemWrapKey(encapsulated.sharedSecret, peer);
+    final nonce = gcmNonce ?? _aesGcm.newNonce();
+    final box = await _aesGcm.encrypt(key, secretKey: wrapKey, nonce: nonce);
+    return [
+      ...encapsulated.ciphertext,
+      ...nonce,
+      ...box.cipherText,
+      ...box.mac.bytes,
+    ];
+  }
+
+  @override
+  Future<List<int>> unwrapKem(List<int> wrapped) async {
+    const notOurs = 'wrapped key was not sealed to this device, or is corrupt';
+    if (wrapped.length < xWingCiphertextLength + 12 + 16) {
+      throw StateError(notOurs);
+    }
+    final shared = await _requireKem.decapsulate(
+      wrapped.sublist(0, xWingCiphertextLength),
+    );
+    if (shared == null) throw StateError(notOurs);
+    final wrapKey = await _deriveKemWrapKey(shared, _publicKey);
+    final nonce = wrapped.sublist(
+      xWingCiphertextLength,
+      xWingCiphertextLength + 12,
+    );
+    final sealed = wrapped.sublist(xWingCiphertextLength + 12);
+    final split = sealed.length - 16;
+    try {
+      return await _aesGcm.decrypt(
+        SecretBox(
+          sealed.sublist(0, split),
+          nonce: nonce,
+          mac: Mac(sealed.sublist(split)),
+        ),
+        secretKey: wrapKey,
+      );
+    } on SecretBoxAuthenticationError {
+      throw StateError(notOurs);
+    }
+  }
+
+  /// HKDF over the X-Wing secret, bound to the recipient's whole public key.
+  Future<SecretKey> _deriveKemWrapKey(
+    List<int> shared,
+    DevicePublicKey recipient,
+  ) => _hkdf.deriveKey(
+    secretKey: SecretKey(shared),
+    nonce: const [],
+    info: [...utf8.encode('passnote-key-wrap-v3'), ...recipient.toBytes()],
   );
 
   List<int> _toBlob() => [

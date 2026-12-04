@@ -29,10 +29,12 @@ void main() {
     final store = _FakeKeyStore();
 
     final first = await DeviceIdentity.load(keyStore: store);
-    expect(store.writes, 1);
+    // The identity blob and the X-Wing seed next to it.
+    expect(store.writes, 2);
 
     final second = await DeviceIdentity.load(keyStore: store);
-    expect(store.writes, 1, reason: 'the second load must not regenerate');
+    expect(store.writes, 2, reason: 'the second load must not regenerate');
+    expect(second.kemPublicKey, first.kemPublicKey);
 
     expect(second.deviceId, first.deviceId);
     expect(
@@ -228,6 +230,66 @@ void main() {
         salt: 'app:v1',
       );
       expect(await freshInstall.unwrap(wrap), groupKey);
+    });
+  });
+
+  group('the X-Wing key', () {
+    test(
+      'an identity stored before 1.3.0 gets one on its next load, once',
+      () async {
+        final store = _FakeKeyStore();
+        final old = await DeviceIdentity.generate();
+        await store.setKey('passnote/device-identity', old.toBlob());
+        final loaded = await DeviceIdentity.load(keyStore: store);
+        expect(loaded.deviceId, old.deviceId, reason: 'the device id stays');
+        expect(loaded.kemPublicKey, hasLength(xWingKeyLength));
+        expect(
+          await store.getKey(kemEntryKey('passnote/device-identity')),
+          isNotNull,
+        );
+        final again = await DeviceIdentity.load(keyStore: store);
+        expect(again.kemPublicKey, loaded.kemPublicKey);
+        expect(store.writes, 2);
+      },
+    );
+
+    test('an X-Wing wrap opens on its recipient only', () async {
+      final alice = await DeviceIdentity.generate();
+      final bob = await DeviceIdentity.generate();
+      final key = List<int>.generate(32, (i) => i);
+      final wrapped = await alice.wrapForKem(
+        await bob.publicKey,
+        bob.kemPublicKey,
+        key,
+      );
+      expect(wrapped, hasLength(xWingCiphertextLength + 12 + 32 + 16));
+      expect(await bob.unwrapKem(wrapped), key);
+      expect(() => alice.unwrapKem(wrapped), throwsStateError);
+      // Bound to the recipient: a wrap to Bob's X-Wing key under Alice's
+      // public key does not open for Bob.
+      final misbound = await alice.wrapForKem(
+        await alice.publicKey,
+        bob.kemPublicKey,
+        key,
+      );
+      expect(() => bob.unwrapKem(misbound), throwsStateError);
+    });
+
+    test('a recovery identity derives the same X-Wing key every time', () async {
+      const phrase =
+          'legal winner thank year wave sausage worth useful legal winner thank yellow';
+      final a = await DeviceIdentity.fromRecoveryPhrase(phrase, salt: 's');
+      final b = await DeviceIdentity.fromRecoveryPhrase(phrase, salt: 's');
+      expect(a.kemPublicKey, hasLength(xWingKeyLength));
+      expect(a.kemPublicKey, b.kemPublicKey);
+    });
+
+    test('an identity read from a blob alone has none', () async {
+      final blobOnly = await DeviceIdentity.fromBlob(
+        (await DeviceIdentity.generate()).toBlob(),
+      );
+      expect(blobOnly.kemPublicKey, isEmpty);
+      expect(blobOnly.kemSeed, isNull);
     });
   });
 }

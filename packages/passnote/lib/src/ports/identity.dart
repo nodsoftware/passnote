@@ -133,6 +133,57 @@ abstract interface class Identity {
   Future<List<int>> unwrap(WrappedKey wrapped);
 }
 
+/// An [Identity] with an X-Wing key (X25519 + ML-KEM-768): it publishes the
+/// key in the roster, opens X-Wing wraps of the group key, and takes part in
+/// post-quantum pairing and ratchet sessions.
+///
+/// A separate interface, so an [Identity] written before Passnote 1.3.0 still
+/// compiles; Passnote falls back to X25519 alone for it.
+abstract interface class PostQuantumIdentity implements Identity {
+  /// This device's X-Wing encapsulation key (1216 bytes).
+  List<int> get kemPublicKey;
+
+  /// Whether [kemKey] is an X-Wing encapsulation key this identity can
+  /// encapsulate to.
+  Future<bool> kemKeyIsValid(List<int> kemKey);
+
+  /// Encapsulates to a peer's X-Wing key: the 1120-byte ciphertext and the
+  /// 32-byte shared secret. Throws [ArgumentError] for a key that is not
+  /// valid.
+  Future<KemEncapsulation> kemEncapsulate(List<int> kemKey);
+
+  /// The shared secret of a ciphertext a peer encapsulated to this device.
+  /// Throws [StateError] when the ciphertext does not decapsulate.
+  Future<List<int>> kemDecapsulate(List<int> ciphertext);
+
+  /// Seals [key] to [peer] with an X-Wing wrap (`passnote-key-wrap-v3`) to its
+  /// X-Wing key [kemKey]: `ciphertext(1120) ‖ nonce(12) ‖ sealed key`.
+  Future<List<int>> wrapForKem(
+    DevicePublicKey peer,
+    List<int> kemKey,
+    List<int> key,
+  );
+
+  /// Opens an X-Wing wrap that a peer sealed to this device. Throws
+  /// [StateError] when it was not sealed to this device.
+  Future<List<int>> unwrapKem(List<int> wrapped);
+}
+
+/// The result of [PostQuantumIdentity.kemEncapsulate].
+class KemEncapsulation {
+  /// A result from its ciphertext and shared secret.
+  const KemEncapsulation({
+    required this.ciphertext,
+    required this.sharedSecret,
+  });
+
+  /// The X-Wing ciphertext the peer decapsulates.
+  final List<int> ciphertext;
+
+  /// The 32-byte shared secret.
+  final List<int> sharedSecret;
+}
+
 bool _listEquals(List<int> a, List<int> b) {
   if (a.length != b.length) return false;
   for (var i = 0; i < a.length; i++) {
