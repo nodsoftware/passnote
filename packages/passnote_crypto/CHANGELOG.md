@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
+- `deriveKey`, `deriveKeyPbkdf2` and `deriveRecoverySecret` use
+  `bip39Seed`: PBKDF2-HMAC-SHA512 over the NFKD-normalised UTF-8 phrase, as
+  BIP39 specifies. Unchanged for ASCII. `deriveKeyLegacy` and
+  `deriveKeyPbkdf2Legacy` keep the 1.1 derivation for non-ASCII
+  passphrases. New dependency: `unorm_dart`.
+- Vectors: `derive_key.json` adds BIP39 seeds and non-ASCII cases with their
+  `legacy_key`.
 - `DeviceIdentity` implements `PostQuantumIdentity`: an X-Wing key whose
   32-byte seed is stored at `kemEntryKey(entryKey)` (`<entryKey>/kem`). An
   identity stored before has one made on its next `load`. A recovery
@@ -13,16 +20,6 @@
 - Vectors: `xwing_draft.json`, `xwing.json`, `key_wrap_v3.json`,
   `ratchet_root_v3.json`, `pairing_box_v3.json`.
 - New dependency: `pqcrypto`. The package needs Dart 3.10.
-
-## 1.2.0
-
-- `deriveKey`, `deriveKeyPbkdf2` and `deriveRecoverySecret` use
-  `bip39Seed`: PBKDF2-HMAC-SHA512 over the NFKD-normalised UTF-8 phrase, as
-  BIP39 specifies. Unchanged for ASCII. `deriveKeyLegacy` and
-  `deriveKeyPbkdf2Legacy` keep the 1.1 derivation for non-ASCII
-  passphrases. New dependency: `unorm_dart`.
-- Vectors: `derive_key.json` adds BIP39 seeds and non-ASCII cases with their
-  `legacy_key`.
 
 ## 1.1.2
 
