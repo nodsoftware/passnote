@@ -196,17 +196,19 @@ Every primitive is pinned by published known-answer
 - Revoke lost devices promptly, from any surviving device, and rotate the
   passphrase afterwards if the device may be in hostile hands.
 - Do not log plaintext documents or derived keys.
-- **Post-quantum key exchange (1.3).** A recording of today's traffic and
-  roster could be opened by a quantum computer later. From 1.3 every device
+- **Post-quantum key exchange (1.2).** A recording of today's traffic and
+  roster could be opened by a quantum computer later. From 1.2 every device
   has an X-Wing key, and group keys, pairing grants and session roots use it
   when both sides have one. A group key once wrapped with X25519 alone stays
   exposed to such a recording, so the move ends with a rotation:
   `Database.postQuantumStatus()` names the members without an X-Wing key and
   the X25519 wraps of the current key, and once every member has a key the
   device with the lowest id rotates on its own (`Database.rotateGroupKey()`
-  does it at once). A recovery phrase enabled before 1.3 has no X-Wing key:
+  does it at once). A recovery phrase enabled before 1.2 has no X-Wing key:
   enable recovery again and revoke the old phrase. Signatures stay Ed25519:
   forging one needs a quantum computer at the time of the attack.
+  The X-Wing construction and its use in the roster, pairing and sessions
+  match published test vectors but have not had an independent review.
 
 ## Reporting a vulnerability
 

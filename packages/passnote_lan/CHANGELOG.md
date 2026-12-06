@@ -2,8 +2,12 @@
 
 ## 1.2.0
 
-- No changes of its own; released with 1.2.0 of `passnote`, which it now
-  requires. See the repository `CHANGELOG.md`.
+- A peer that resets its connection right after connecting no longer ends
+  the app on macOS: `dart:io` threw from inside its own accept path, and
+  `LanTransport`, `WebSocketTransport` servers and `WebSocketRelay` now drop
+  such a connection and keep serving.
+- Released with 1.2.0 of `passnote`, which it now requires. See the
+  repository `CHANGELOG.md`.
 
 ## 1.1.2
 
