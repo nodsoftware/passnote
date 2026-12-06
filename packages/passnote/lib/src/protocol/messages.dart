@@ -123,6 +123,7 @@ final class RatchetHelloMessage extends ProtocolMessage {
     required this.ephemeral,
     required this.keyTag,
     required this.signature,
+    this.kemCiphertext = const [],
   });
 
   /// [NodeId] of the sending instance.
@@ -143,8 +144,13 @@ final class RatchetHelloMessage extends ProtocolMessage {
   /// its own key's, so sessions only ever pair on the same key.
   final List<int> keyTag;
 
-  /// Ed25519 signature by [deviceId] over `ratchetHelloPayload`.
+  /// Ed25519 signature by [deviceId] over `ratchetHelloPayload`, or over
+  /// `ratchetHelloPayloadV3` when [kemCiphertext] is not empty.
   final List<int> signature;
+
+  /// An X-Wing ciphertext to the receiver's X-Wing key, or empty. Sent only
+  /// to a peer that offered `pq1` (`pqCapability`).
+  final List<int> kemCiphertext;
 }
 
 /// Shapes decoded delta [records] into a [CrdtChangeset] ready for

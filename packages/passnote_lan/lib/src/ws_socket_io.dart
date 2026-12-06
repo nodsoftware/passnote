@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'accept_requests.dart';
 import 'ws_socket.dart';
 
 /// Native (`dart:io`) WebSocket backend for `WebSocketTransport`.
@@ -19,7 +20,7 @@ Future<WsServerHandle> serveWs(
   void Function(WsConnection connection) onConnection,
 ) async {
   final server = await HttpServer.bind(InternetAddress.anyIPv4, port);
-  server.listen((request) async {
+  acceptRequests(server, (request) async {
     if (!WebSocketTransformer.isUpgradeRequest(request)) {
       request.response.statusCode = HttpStatus.badRequest;
       await request.response.close();

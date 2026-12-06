@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'accept_requests.dart';
+
 /// A reference frame relay for `WebSocketTransport` peers that cannot reach
 /// each other directly (typically: browsers, or devices on different
 /// networks).
@@ -44,7 +46,7 @@ class WebSocketRelay {
     this.maxFrameBytes,
     this.helloTimeout,
   ) {
-    _server.listen(_handleRequest, onError: (Object _) {});
+    acceptRequests(_server, _handleRequest);
   }
 
   /// Binds the relay on [port] (`0` = an ephemeral port).

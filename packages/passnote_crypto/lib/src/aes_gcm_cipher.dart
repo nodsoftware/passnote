@@ -23,8 +23,8 @@ import 'package:cryptography/cryptography.dart' hide Cipher;
 class AesGcmCipher implements Cipher {
   /// Creates a cipher bound to a 32-byte (256-bit) [key].
   AesGcmCipher(this.key)
-      : assert(key.length == 32, 'AES-256-GCM requires a 32-byte key'),
-        _secretKey = SecretKey(key);
+    : assert(key.length == 32, 'AES-256-GCM requires a 32-byte key'),
+      _secretKey = SecretKey(key);
 
   /// The raw 256-bit key bytes.
   final List<int> key;
@@ -57,8 +57,10 @@ class AesGcmCipher implements Cipher {
     }
     final nonce = ciphertext.sublist(0, _nonceLength);
     final mac = ciphertext.sublist(ciphertext.length - _tagLength);
-    final cipherBytes =
-        ciphertext.sublist(_nonceLength, ciphertext.length - _tagLength);
+    final cipherBytes = ciphertext.sublist(
+      _nonceLength,
+      ciphertext.length - _tagLength,
+    );
 
     final box = SecretBox(cipherBytes, nonce: nonce, mac: Mac(mac));
     try {

@@ -29,10 +29,12 @@ void main() {
     final store = _FakeKeyStore();
 
     final first = await DeviceIdentity.load(keyStore: store);
-    expect(store.writes, 1);
+    // The identity blob and the X-Wing seed next to it.
+    expect(store.writes, 2);
 
     final second = await DeviceIdentity.load(keyStore: store);
-    expect(store.writes, 1, reason: 'the second load must not regenerate');
+    expect(store.writes, 2, reason: 'the second load must not regenerate');
+    expect(second.kemPublicKey, first.kemPublicKey);
 
     expect(second.deviceId, first.deviceId);
     expect(
@@ -46,19 +48,21 @@ void main() {
     expect(restarted.deviceId, first.deviceId);
   });
 
-  test('wrapFor / unwrap round-trips a 32-byte key between two identities',
-      () async {
-    final alice = await DeviceIdentity.generate();
-    final bob = await DeviceIdentity.generate();
-    final key = Uint8List.fromList(List.generate(32, (i) => i * 7 & 0xff));
+  test(
+    'wrapFor / unwrap round-trips a 32-byte key between two identities',
+    () async {
+      final alice = await DeviceIdentity.generate();
+      final bob = await DeviceIdentity.generate();
+      final key = Uint8List.fromList(List.generate(32, (i) => i * 7 & 0xff));
 
-    final wrapped = await alice.wrapFor(await bob.publicKey, key);
-    expect(await bob.unwrap(wrapped), key);
+      final wrapped = await alice.wrapFor(await bob.publicKey, key);
+      expect(await bob.unwrap(wrapped), key);
 
-    // The wire encoding round-trips too.
-    final decoded = WrappedKey.fromBytes(wrapped.toBytes());
-    expect(await bob.unwrap(decoded), key);
-  });
+      // The wire encoding round-trips too.
+      final decoded = WrappedKey.fromBytes(wrapped.toBytes());
+      expect(await bob.unwrap(decoded), key);
+    },
+  );
 
   test('a wrap sealed to one device cannot be opened by another', () async {
     final alice = await DeviceIdentity.generate();
@@ -143,8 +147,11 @@ void main() {
       isFalse,
     );
     expect(
-      await other.verify(message,
-          signature: const [1, 2, 3], signer: signerPub),
+      await other.verify(
+        message,
+        signature: const [1, 2, 3],
+        signer: signerPub,
+      ),
       isFalse,
       reason: 'a malformed signature returns false instead of throwing',
     );
@@ -167,28 +174,40 @@ void main() {
   group('recovery identity', () {
     test('the same phrase and salt always derive the same identity', () async {
       final phrase = generateMnemonic(words: 24).join(' ');
-      final first =
-          await DeviceIdentity.fromRecoveryPhrase(phrase, salt: 'app:v1');
-      final again =
-          await DeviceIdentity.fromRecoveryPhrase(phrase, salt: 'app:v1');
+      final first = await DeviceIdentity.fromRecoveryPhrase(
+        phrase,
+        salt: 'app:v1',
+      );
+      final again = await DeviceIdentity.fromRecoveryPhrase(
+        phrase,
+        salt: 'app:v1',
+      );
       expect(again.deviceId, first.deviceId);
       expect(
-          (await again.publicKey).toBytes(), (await first.publicKey).toBytes());
+        (await again.publicKey).toBytes(),
+        (await first.publicKey).toBytes(),
+      );
     });
 
     test('a different phrase or salt derives a different identity', () async {
       final phrase = generateMnemonic(words: 24).join(' ');
       final other = generateMnemonic(words: 24).join(' ');
-      final base =
-          await DeviceIdentity.fromRecoveryPhrase(phrase, salt: 'app:v1');
+      final base = await DeviceIdentity.fromRecoveryPhrase(
+        phrase,
+        salt: 'app:v1',
+      );
       expect(
-        (await DeviceIdentity.fromRecoveryPhrase(other, salt: 'app:v1'))
-            .deviceId,
+        (await DeviceIdentity.fromRecoveryPhrase(
+          other,
+          salt: 'app:v1',
+        )).deviceId,
         isNot(base.deviceId),
       );
       expect(
-        (await DeviceIdentity.fromRecoveryPhrase(phrase, salt: 'other:v1'))
-            .deviceId,
+        (await DeviceIdentity.fromRecoveryPhrase(
+          phrase,
+          salt: 'other:v1',
+        )).deviceId,
         isNot(base.deviceId),
       );
     });
@@ -197,16 +216,80 @@ void main() {
       // The recovery scenario: the device that sealed the wrap is gone; only
       // the phrase survives, and a fresh install re-derives the keypair.
       final phrase = generateMnemonic(words: 24).join(' ');
-      final registered =
-          await DeviceIdentity.fromRecoveryPhrase(phrase, salt: 'app:v1');
+      final registered = await DeviceIdentity.fromRecoveryPhrase(
+        phrase,
+        salt: 'app:v1',
+      );
       final sponsor = await DeviceIdentity.generate();
       final groupKey = List<int>.generate(32, (i) => i * 3 & 0xff);
 
       final wrap = await sponsor.wrapFor(await registered.publicKey, groupKey);
 
-      final freshInstall =
-          await DeviceIdentity.fromRecoveryPhrase(phrase, salt: 'app:v1');
+      final freshInstall = await DeviceIdentity.fromRecoveryPhrase(
+        phrase,
+        salt: 'app:v1',
+      );
       expect(await freshInstall.unwrap(wrap), groupKey);
+    });
+  });
+
+  group('the X-Wing key', () {
+    test(
+      'an identity stored before 1.3.0 gets one on its next load, once',
+      () async {
+        final store = _FakeKeyStore();
+        final old = await DeviceIdentity.generate();
+        await store.setKey('passnote/device-identity', old.toBlob());
+        final loaded = await DeviceIdentity.load(keyStore: store);
+        expect(loaded.deviceId, old.deviceId, reason: 'the device id stays');
+        expect(loaded.kemPublicKey, hasLength(xWingKeyLength));
+        expect(
+          await store.getKey(kemEntryKey('passnote/device-identity')),
+          isNotNull,
+        );
+        final again = await DeviceIdentity.load(keyStore: store);
+        expect(again.kemPublicKey, loaded.kemPublicKey);
+        expect(store.writes, 2);
+      },
+    );
+
+    test('an X-Wing wrap opens on its recipient only', () async {
+      final alice = await DeviceIdentity.generate();
+      final bob = await DeviceIdentity.generate();
+      final key = List<int>.generate(32, (i) => i);
+      final wrapped = await alice.wrapForKem(
+        await bob.publicKey,
+        bob.kemPublicKey,
+        key,
+      );
+      expect(wrapped, hasLength(xWingCiphertextLength + 12 + 32 + 16));
+      expect(await bob.unwrapKem(wrapped), key);
+      expect(() => alice.unwrapKem(wrapped), throwsStateError);
+      // Bound to the recipient: a wrap to Bob's X-Wing key under Alice's
+      // public key does not open for Bob.
+      final misbound = await alice.wrapForKem(
+        await alice.publicKey,
+        bob.kemPublicKey,
+        key,
+      );
+      expect(() => bob.unwrapKem(misbound), throwsStateError);
+    });
+
+    test('a recovery identity derives the same X-Wing key every time', () async {
+      const phrase =
+          'legal winner thank year wave sausage worth useful legal winner thank yellow';
+      final a = await DeviceIdentity.fromRecoveryPhrase(phrase, salt: 's');
+      final b = await DeviceIdentity.fromRecoveryPhrase(phrase, salt: 's');
+      expect(a.kemPublicKey, hasLength(xWingKeyLength));
+      expect(a.kemPublicKey, b.kemPublicKey);
+    });
+
+    test('an identity read from a blob alone has none', () async {
+      final blobOnly = await DeviceIdentity.fromBlob(
+        (await DeviceIdentity.generate()).toBlob(),
+      );
+      expect(blobOnly.kemPublicKey, isEmpty);
+      expect(blobOnly.kemSeed, isNull);
     });
   });
 }

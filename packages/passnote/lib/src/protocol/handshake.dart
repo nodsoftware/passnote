@@ -16,6 +16,10 @@ library;
 /// `PeerIncompatible` rather than talked to insecurely.
 const List<int> supportedWireVersions = [2];
 
+/// The handshake capability of post-quantum ratchet hellos: the sender reads
+/// a hello with an X-Wing ciphertext and roots the session in version 3.
+const String pqCapability = 'pq1';
+
 /// The highest wire version present in both [local] and [remote], or `null`
 /// when the sets share none (the peers cannot talk).
 int? negotiate(List<int> local, List<int> remote) {

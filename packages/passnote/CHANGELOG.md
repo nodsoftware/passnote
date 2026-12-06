@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.2.0
+
+- `Collection.adoptRecords(records)` merges records in `getChangeset`'s
+  format, vetted like an inbound delta (clock bound, roster rules), and
+  broadcasts them. Throws `ArgumentError` for another table, a record
+  without a string `key` or bool `is_deleted`, or an `hlc` that is not
+  well-formed UTC.
+- A connection runs one reconciliation round once it can carry user data;
+  the probe for a collection comes from the side the peer is not ahead of,
+  queued behind its deltas. `Database.reconcileNow()` and
+  `Passnote.reconcileNow()`; `PassnoteBuilder.antiEntropyInterval(duration)`.
+- `PassnoteBuilder.storage((databaseId, collection, key) => ...)`;
+  `PassnoteBuilder.engine` is deprecated.
+- Optional `legacyDeriveKey` on `PassnoteDefaults` and `passnoteLowLevel`:
+  `openDatabase` falls back to it for a non-ASCII passphrase whose BIP39 key
+  does not open existing data, `rotatePassphrase` accepts either old key, and
+  `recoverFrom` tries both. `PassnoteConfig.legacyPassphraseKeys` makes it
+  the key new data starts with.
+- Post-quantum key exchange with X-Wing (X25519 + ML-KEM-768), with a
+  fallback to X25519 for a device or peer without it:
+  - `PostQuantumIdentity`, an `Identity` with an X-Wing key, and
+    `KemEncapsulation`.
+  - Roster rows of kind `kem` (`KemRecord`), signed by their own device, and
+    wrap rows with `scheme: "xwing"` (`passnote-roster-wrap-v2`).
+  - `Database.postQuantumStatus()` (`PostQuantumStatus`) and
+    `Database.rotateGroupKey()`. The elected rotator rotates once every
+    member has an X-Wing key and an X25519 wrap still carries the key.
+  - Pairing seals the grant under the PAKE secret and an X-Wing secret
+    (box v3) when the joiner commits its X-Wing key.
+  - The handshake capability `pq1`: a ratchet hello carries an X-Wing
+    ciphertext to the peer's key, and the session root takes both secrets
+    (`deriveRatchetRootV3`). A hello goes only to a peer whose handshake
+    arrived.
+  - `Database.admitDevice` takes an optional `kem`; `PairingAdmit` gets the
+    joiner's `KemRecord?`.
+
 ## 1.1.2
 
 - `SqliteCrdtTable` resumes its clock after a reopen from the newest record

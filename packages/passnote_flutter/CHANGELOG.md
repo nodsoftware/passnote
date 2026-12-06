@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Requires Dart 3.10 and Flutter 3.38, which `passnote_crypto` now needs for
+  its post-quantum key exchange.
+- `passnoteBuilder` installs `deriveKeyLegacy` as the legacy passphrase
+  derivation, so data made under a non-ASCII passphrase before 1.2 opens.
+
 ## 1.1.2
 
 - No changes of its own; released with the 1.1.2 patch of `passnote`, which

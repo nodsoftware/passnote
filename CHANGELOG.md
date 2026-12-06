@@ -4,6 +4,54 @@ All five packages release together with matching versions. Per-package detail
 lives in each package's own `CHANGELOG.md`; this file is the cross-package
 summary.
 
+## 1.2.0
+
+New sync and storage APIs, passphrase derivation brought in line with
+BIP39, and a post-quantum key exchange. Devices on 1.1 and 1.2 sync with each
+other: wire version 2 is unchanged and a device without an X-Wing key falls
+back to X25519.
+
+- **A reset connection no longer ends a macOS app.** A peer that connected
+  to a `LanTransport` or `WebSocketTransport` server and reset at once, as a
+  port scan does, made `dart:io` throw an unhandled error. The servers now
+  drop that connection and keep serving.
+- **Post-quantum key exchange.** Each device gets an X-Wing key (X25519 +
+  ML-KEM-768) published in the roster. Group-key wraps, pairing grants and
+  ratchet session roots use it when both sides have one, so a recording of
+  today's traffic stays closed to a future quantum computer. A group key
+  once wrapped with X25519 alone stays exposed to such a recording, so the
+  move ends with a rotation: once every member has an X-Wing key, the device
+  with the lowest id rotates the group key on its own
+  (`Database.rotateGroupKey()` does it at once;
+  `Database.postQuantumStatus()` shows what is left). A recovery phrase
+  enabled before 1.2 has no X-Wing key: enable recovery again and revoke the
+  old phrase. The construction has not had an independent cryptographic
+  review yet; see [docs/security.md](docs/security.md). **`passnote_crypto`
+  and `passnote_flutter` now need Dart 3.10 (Flutter 3.38).**
+
+- **Passphrases outside ASCII derive the BIP39 key.** Before 1.2 a
+  passphrase with characters outside ASCII derived a key from the low byte of
+  each UTF-16 code unit, unnormalised: some distinct passphrases shared a key
+  and no other BIP39 implementation agreed. 1.2 applies NFKD and UTF-8 as
+  BIP39 specifies. Generated and other ASCII passphrases derive the same key
+  as before. Data already on a device opens under either key and stays under
+  the one its group uses; `recoverFrom` tries both. **A device joining a group
+  whose passphrase was set before 1.2 and has such characters** sets
+  `PassnoteConfig.legacyPassphraseKeys: true` (or the group rotates to a new
+  passphrase once every device runs 1.2).
+- **`Collection.adoptRecords`** merges records in the format `getChangeset`
+  exports (a backup, another device's or another implementation's export),
+  with the checks a peer's delta gets, and offers them to peers.
+- **Reconciliation on connect, and on demand.** Each connection runs one
+  reconciliation round once it can carry user data, so a record older than
+  both watermarks arrives on reconnect. `Database.reconcileNow` and
+  `Passnote.reconcileNow` run one any time; the builder gains
+  `.antiEntropyInterval(...)`.
+- **`PassnoteBuilder.storage(...)`** builds a store from the database id,
+  the collection and the key to encrypt it with. `.engine(...)`, which was
+  handed the collection name only (so two databases shared a store), is
+  deprecated and goes in 2.0.
+
 ## 1.1.2
 
 A bug-fix patch for clock, storage, roster and text-handling defects;
