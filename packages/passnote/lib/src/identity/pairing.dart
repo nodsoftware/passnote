@@ -8,6 +8,7 @@ import '../ports/cipher.dart';
 import '../ports/identity.dart';
 import '../ports/pake.dart';
 import '../ports/transport.dart';
+import 'device_roster.dart' show KemRecord;
 import 'hkdf.dart';
 
 /// A one-time code that authorises a device join.
@@ -100,7 +101,8 @@ typedef PairingPeerSource = Set<PeerId> Function();
 
 /// Admits an authenticated joiner to the roster and returns the sponsor's
 /// roster trust pins for it to adopt.
-typedef PairingAdmit = Future<List<int>> Function(DevicePublicKey joiner);
+typedef PairingAdmit = Future<List<int>> Function(
+    DevicePublicKey joiner, KemRecord? kem);
 
 /// Drives the pairing exchange over the [Transport], on both sides.
 ///
@@ -120,7 +122,9 @@ class PairingCoordinator {
     Duration discoveryTimeout = const Duration(seconds: 90),
     int maxAttemptsPerPeer = 3,
     int maxAttempts = 20,
-  })  : _appId = appId,
+    Identity? identity,
+  })  : _identity = identity,
+        _appId = appId,
         _discoveryTimeout = discoveryTimeout,
         _pake = pake,
         _cipherFactory = cipherFactory,
@@ -131,6 +135,10 @@ class PairingCoordinator {
         _maxAttemptsPerPeer = maxAttemptsPerPeer,
         _maxAttempts = maxAttempts;
 
+  /// This device's identity: the joiner commits its X-Wing key with it, and
+  /// the sponsor encapsulates with it. Without a [PostQuantumIdentity],
+  /// pairing uses box v2.
+  final Identity? _identity;
   final String _appId;
   final Pake _pake;
   final Cipher Function(List<int> key) _cipherFactory;
@@ -379,25 +387,61 @@ class PairingCoordinator {
       return;
     }
 
+    // A joiner X-Wing key that does not open or verify is left out: the grant
+    // then uses box v2.
+    KemRecord? kem;
+    KemEncapsulation? encapsulated;
+    final identity = _identity;
+    if (identity is PostQuantumIdentity && msg['kem'] is String) {
+      try {
+        final plain = await box.decrypt(base64.decode(msg['kem'] as String));
+        if (plain.length > _kemKeyLength) {
+          final record = KemRecord(
+            deviceId: identity.fingerprintOf(joinerKey),
+            kemKey: plain.sublist(0, _kemKeyLength),
+            signature: plain.sublist(_kemKeyLength),
+          );
+          if (await record.verifies(identity, joinerKey)) {
+            // Encapsulate before admitting, so a key that cannot take it is
+            // not written to the roster either.
+            encapsulated = await identity.kemEncapsulate(record.kemKey);
+            kem = record;
+          }
+        }
+      } catch (_) {
+        kem = null;
+        encapsulated = null;
+      }
+    }
+
     // Single use from here on: a second commit, even a correct one, finds
     // nothing armed.
     sponsor.dispose();
     _sponsor = null;
 
-    final pins = await sponsor.onAdmit(joinerKey);
+    final pins = await sponsor.onAdmit(joinerKey, kem);
 
-    final grant = await box.encrypt(
-      utf8.encode(jsonEncode({
-        'v': 2,
-        'rosterKey': base64.encode(sponsor.rosterKey),
-        'pins': base64.encode(pins),
-      })),
-    );
-    await _send(
-      from,
-      _frame(
-          sponsor.room, _encode({'t': 'grant', 'box': base64.encode(grant)})),
-    );
+    final grantJson = utf8.encode(jsonEncode({
+      'v': 2,
+      'rosterKey': base64.encode(sponsor.rosterKey),
+      'pins': base64.encode(pins),
+    }));
+    final Map<String, dynamic> reply;
+    if (encapsulated != null) {
+      final boxV3 = _cipherFactory(pairingBoxV3Key(
+          _appId, pending.sharedSecret, encapsulated.sharedSecret));
+      reply = {
+        't': 'grant',
+        'box': base64.encode(await boxV3.encrypt(grantJson)),
+        'kem': base64.encode(encapsulated.ciphertext),
+      };
+    } else {
+      reply = {
+        't': 'grant',
+        'box': base64.encode(await box.encrypt(grantJson))
+      };
+    }
+    await _send(from, _frame(sponsor.room, _encode(reply)));
   }
 
   // --- joiner handlers --------------------------------------------------
@@ -427,6 +471,8 @@ class PairingCoordinator {
     joiner.sponsor = from;
     final box = _cipherFactory(_boxKey(result.sharedSecret));
     final sealed = await box.encrypt(joiner.publicKey.toBytes());
+    final identity = _identity;
+    final kem = identity == null ? null : await KemRecord.ownOf(identity);
     await _send(
       from,
       _frame(
@@ -435,6 +481,9 @@ class PairingCoordinator {
           't': 'commit',
           'c': base64.encode(result.localConfirmation),
           'box': base64.encode(sealed),
+          if (kem != null)
+            'kem': base64
+                .encode(await box.encrypt([...kem.kemKey, ...kem.signature])),
         }),
       ),
     );
@@ -446,7 +495,21 @@ class PairingCoordinator {
     if (joiner == null || result == null || joiner.done.isCompleted) return;
     if (from != joiner.sponsor) return;
     try {
-      final box = _cipherFactory(_boxKey(result.sharedSecret));
+      // A sponsor that read this joiner's X-Wing key answers with box v3; an
+      // older one, or one that left the key out, with box v2.
+      final Cipher box;
+      if (msg['kem'] == null) {
+        box = _cipherFactory(_boxKey(result.sharedSecret));
+      } else {
+        final identity = _identity;
+        if (identity is! PostQuantumIdentity) {
+          throw StateError('a box v3 grant needs an X-Wing key');
+        }
+        final secret =
+            await identity.kemDecapsulate(base64.decode(msg['kem'] as String));
+        box = _cipherFactory(
+            pairingBoxV3Key(_appId, result.sharedSecret, secret));
+      }
       final plain = await box.decrypt(base64.decode(msg['box'] as String));
       final json = jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
       final pins = json['pins'] as String?;
@@ -484,6 +547,9 @@ class PairingCoordinator {
         utf8.encode('passnote-pairing-box-v2/$_appId'),
         32,
       );
+
+  /// The length of an X-Wing encapsulation key.
+  static const int _kemKeyLength = 1216;
 
   static Frame _frame(String room, List<int> payload) => Frame(room, payload);
 
@@ -575,3 +641,17 @@ class _JoinerState {
     }
   }
 }
+
+/// The key of the box v3 grant: HKDF-SHA256 over `pakeSecret ‖ kemSecret`,
+/// info `passnote-pairing-box-v3/<appId>`.
+List<int> pairingBoxV3Key(
+  String appId,
+  List<int> pakeSecret,
+  List<int> kemSecret,
+) =>
+    hkdfSha256(
+      [...pakeSecret, ...kemSecret],
+      const [],
+      utf8.encode('passnote-pairing-box-v3/$appId'),
+      32,
+    );

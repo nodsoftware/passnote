@@ -59,18 +59,12 @@ void main() {
       // Flip a bit in the ciphertext body.
       ciphertext[15] ^= 0x01;
 
-      expect(
-        () => cipher.decrypt(ciphertext),
-        throwsA(isA<CipherAuthError>()),
-      );
+      expect(() => cipher.decrypt(ciphertext), throwsA(isA<CipherAuthError>()));
     });
 
     test('truncated frame throws CipherAuthError', () async {
       final cipher = AesGcmCipher(key);
-      expect(
-        () => cipher.decrypt([1, 2, 3]),
-        throwsA(isA<CipherAuthError>()),
-      );
+      expect(() => cipher.decrypt([1, 2, 3]), throwsA(isA<CipherAuthError>()));
     });
 
     test('rejects keys that are not 32 bytes', () {

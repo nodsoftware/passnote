@@ -47,8 +47,7 @@ void main() {
         identity: identity,
       );
 
-  test(
-      'found, admit, sync, and revoke converge over real Ed25519 signatures '
+  test('found, admit, sync, and revoke converge over real Ed25519 signatures '
       'and X25519 wraps', () async {
     final bus = InMemoryBus();
     final a = await openNode(bus, await DeviceIdentity.generate());
@@ -76,8 +75,11 @@ void main() {
 
     final dbB = await b.reopenDatabase('d');
     final dbC = await c.reopenDatabase('d');
-    expect(dbB.deviceState, DeviceState.ready,
-        reason: 'B validated A-signed roster rows with real Ed25519');
+    expect(
+      dbB.deviceState,
+      DeviceState.ready,
+      reason: 'B validated A-signed roster rows with real Ed25519',
+    );
     expect(dbC.deviceState, DeviceState.ready);
 
     // Data flows under the group key.
@@ -103,8 +105,11 @@ void main() {
     await a.forceSync();
     await _settle();
     expect((await notesB.get('k'))?['v'], 'after');
-    expect((await notesC.get('k'))?['v'], 'before',
-        reason: 'C never receives a wrap for the rotated key');
+    expect(
+      (await notesC.get('k'))?['v'],
+      'before',
+      reason: 'C never receives a wrap for the rotated key',
+    );
 
     final rosterA = {for (final d in await a.devices('d')) d.id: d.revoked};
     expect(rosterA[c.identity.deviceId], isTrue);

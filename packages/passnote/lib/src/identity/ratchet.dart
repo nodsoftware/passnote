@@ -134,6 +134,62 @@ List<int> deriveRatchetRoot({
   return hkdfSha256([...groupKey, ...sharedSecret], const [], info, 32);
 }
 
+/// The ratchet root for one peer pair when both hellos carried an X-Wing
+/// ciphertext: the v2 inputs and the two X-Wing secrets, [kemA] from the hello
+/// of [nodeA] and [kemB] from the hello of [nodeB]. Both peers get the same
+/// root, in either argument order.
+List<int> deriveRatchetRootV3({
+  required List<int> groupKey,
+  required List<int> sharedSecret,
+  required List<int> ephemeralA,
+  required List<int> ephemeralB,
+  required String nodeA,
+  required String nodeB,
+  required List<int> kemA,
+  required List<int> kemB,
+}) {
+  final (e1, e2) = _sortBytes(ephemeralA, ephemeralB);
+  final ((id1, k1), (id2, k2)) = nodeA.compareTo(nodeB) <= 0
+      ? ((nodeA, kemA), (nodeB, kemB))
+      : ((nodeB, kemB), (nodeA, kemA));
+  final info = <int>[
+    ..._ascii('passnote-ratchet-root-v3'),
+    0,
+    ...utf8.encode(id1),
+    0,
+    ...utf8.encode(id2),
+    0,
+    ...e1,
+    0,
+    ...e2,
+  ];
+  return hkdfSha256(
+      [...groupKey, ...sharedSecret, ...k1, ...k2], const [], info, 32);
+}
+
+/// The bytes a device signs to vouch for its ephemeral key and the X-Wing
+/// ciphertext of a v3 hello: the v2 fields under the tag
+/// `passnote-ratchet-hello-v3`, then the ciphertext.
+List<int> ratchetHelloPayloadV3({
+  required String fromNode,
+  required String toNode,
+  required String deviceId,
+  required List<int> keyTag,
+  required List<int> ephemeral,
+  required List<int> kemCiphertext,
+}) =>
+    [
+      ..._ascii('passnote-ratchet-hello-v3'),
+      for (final field in [
+        utf8.encode(fromNode),
+        utf8.encode(toNode),
+        utf8.encode(deviceId),
+        keyTag,
+        ephemeral,
+        kemCiphertext,
+      ]) ...[0, ...field],
+    ];
+
 /// A cryptographically random 16-byte value.
 @Deprecated(
   'Sessions are rooted in an ephemeral X25519 agreement since 1.1.0; '

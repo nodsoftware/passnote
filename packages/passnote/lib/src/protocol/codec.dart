@@ -19,6 +19,7 @@ import 'dart:typed_data';
 
 import 'package:crdt/crdt.dart';
 
+import '../crdt/clock.dart';
 import 'messages.dart';
 
 /// The first byte of every binary frame. Rejects foreign payloads (JSON
@@ -92,7 +93,8 @@ List<int> encodeMessage(ProtocolMessage msg) {
         :final deviceId,
         :final ephemeral,
         :final keyTag,
-        :final signature
+        :final signature,
+        :final kemCiphertext
       ):
       w
         ..byte(_tagRatchetHello)
@@ -102,6 +104,9 @@ List<int> encodeMessage(ProtocolMessage msg) {
         ..bytes(ephemeral)
         ..bytes(keyTag)
         ..bytes(signature);
+      // A trailing field an older decoder refuses: only a peer that offered
+      // `pq1` gets it.
+      if (kemCiphertext.isNotEmpty) w.bytes(kemCiphertext);
     case HandshakeMessage(
         :final node,
         :final versions,
@@ -162,34 +167,9 @@ void _writeBound(_Writer w, String? bound) {
 String? _readBound(_Reader r) =>
     r.byte() == 0 ? null : _checkedHlcText(r.string());
 
-/// [text] parsed as an HLC, refusing what `Hlc.parse` would accept but
-/// misread: a date without a time zone (read in the receiver's local zone, so
-/// two devices would see different instants) and a counter above 0xFFFF (the
-/// `Hlc` constructor checks that only in debug builds, and a clock that
-/// adopts one can no longer advance).
-Hlc _wireHlc(String text) {
-  final counterDash = text.indexOf('-', text.lastIndexOf(':'));
-  final nodeIdDash = counterDash < 0 ? -1 : text.indexOf('-', counterDash + 1);
-  if (counterDash < 0 || nodeIdDash < 0) {
-    throw const FormatException('malformed HLC');
-  }
-  if (!text.substring(0, counterDash).endsWith('Z')) {
-    throw const FormatException('HLC without a time zone');
-  }
-  final counterText = text.substring(counterDash + 1, nodeIdDash);
-  final counter = int.tryParse(counterText, radix: 16);
-  if (counterText.isEmpty ||
-      counterText.length > 4 ||
-      counter == null ||
-      counter < 0) {
-    throw const FormatException('HLC counter out of range');
-  }
-  return Hlc.parse(text);
-}
-
 /// [text] unchanged when it is empty (no records) or a well-formed HLC.
 String _checkedHlcText(String text) {
-  if (text.isNotEmpty) _wireHlc(text);
+  if (text.isNotEmpty) parseStrictHlc(text);
   return text;
 }
 
@@ -220,14 +200,7 @@ ProtocolMessage? decodeMessage(List<int> bytes) {
           ],
         ),
       _tagPoke => const PokeMessage(),
-      _tagRatchetHello => RatchetHelloMessage(
-          node: r.string(),
-          to: r.string(),
-          deviceId: r.string(),
-          ephemeral: r.bytesField(),
-          keyTag: r.bytesField(),
-          signature: r.bytesField(),
-        ),
+      _tagRatchetHello => _readRatchetHello(r),
       _tagHandshake => HandshakeMessage(
           node: r.string(),
           versions: [
@@ -263,6 +236,28 @@ ProtocolMessage? decodeMessage(List<int> bytes) {
   }
 }
 
+/// A ratchet hello, with the X-Wing ciphertext when one trails it. An empty
+/// trailing field would encode back without it, so it is refused.
+RatchetHelloMessage? _readRatchetHello(_Reader r) {
+  final node = r.string();
+  final to = r.string();
+  final deviceId = r.string();
+  final ephemeral = r.bytesField();
+  final keyTag = r.bytesField();
+  final signature = r.bytesField();
+  final kemCiphertext = r.atEnd ? const <int>[] : r.bytesField();
+  if (!r.atEnd && kemCiphertext.isEmpty) return null;
+  return RatchetHelloMessage(
+    node: node,
+    to: to,
+    deviceId: deviceId,
+    ephemeral: ephemeral,
+    keyTag: keyTag,
+    signature: signature,
+    kemCiphertext: kemCiphertext,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Records
 
@@ -288,7 +283,7 @@ void _writeRecord(_Writer w, Map<String, dynamic> record) {
 Map<String, dynamic> _readRecord(_Reader r) {
   final flags = r.byte();
   final key = r.string();
-  final hlc = _wireHlc(r.string());
+  final hlc = parseStrictHlc(r.string());
   final crdtType = (flags & _flagHasCrdtType) != 0 ? r.string() : null;
   return {
     'key': key,

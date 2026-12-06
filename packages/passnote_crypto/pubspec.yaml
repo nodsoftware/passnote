@@ -1,8 +1,8 @@
 name: passnote_crypto
-version: 1.1.2
+version: 1.2.0
 description: >-
   Crypto for Passnote: XChaCha20-Poly1305, Argon2id key derivation from a
-  BIP39 passphrase, X25519/Ed25519 device identity, and SPAKE2 pairing.
+  BIP39 passphrase, X25519/Ed25519 device identity with an X-Wing key, and SPAKE2 pairing.
 homepage: https://github.com/nodsoftware/passnote
 repository: https://github.com/nodsoftware/passnote
 screenshots:
@@ -11,15 +11,17 @@ screenshots:
 resolution: workspace
 
 environment:
-  sdk: ^3.6.0
+  sdk: ^3.10.0
 
 dependencies:
   bip39: ^1.0.6
   crypto: ^3.0.6
   cryptography: ^2.7.0
   meta: ^1.18.0
-  passnote: ^1.1.2
+  passnote: ^1.2.0
   pointycastle: ^3.9.1
+  pqcrypto: ^0.4.5
+  unorm_dart: ^0.3.3
 
 dev_dependencies:
   lints: ^4.0.0

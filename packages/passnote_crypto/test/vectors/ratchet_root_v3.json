@@ -1,0 +1,14 @@
+{
+  "primitive": "root = HKDF-SHA256(ikm = groupKey || shared || kem of the lower node id || kem of the higher node id, info = \"passnote-ratchet-root-v3\" || sorted node ids || sorted ephemeral public keys)",
+  "case": {
+    "group_key": "01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3da",
+    "shared_secret": "ba776258ed4fee730d7bc0b3a3c25cd5d8f019381f5ff13ca69ba50f0a1f6d1d",
+    "ephemeral_pub_a": "f74e5bb7515d565274967af75d88497dc6fc7fcd607da9dd91a617db86ad0110",
+    "ephemeral_pub_b": "0ff8125a05ca7357c68e0b3f7ee6d330ae57a9f398c359af9c4c74aa54184b77",
+    "node_a": "node-a",
+    "node_b": "node-b",
+    "kem_a": "0a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3",
+    "kem_b": "0b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4",
+    "root": "24524f1fc685ea06c652b5d4d89e7c4a94abc691b5cab840f9a6871e8886901b"
+  }
+}

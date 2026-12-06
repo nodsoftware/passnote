@@ -28,11 +28,20 @@ export 'src/identity/device_roster.dart'
         DeviceRecord,
         DeviceRosterEntry,
         DeviceState,
+        KemRecord,
         KeyRotation,
+        PostQuantumStatus,
         WrappedGroupKey,
-        kDeviceCollection;
+        kDeviceCollection,
+        kWrapSchemeXWing;
+export 'src/identity/pairing.dart' show pairingBoxV3Key;
 export 'src/identity/ratchet.dart'
-    show RatchetEphemeral, RatchetSession, deriveRatchetRoot, newRatchetNonce;
+    show
+        RatchetEphemeral,
+        RatchetSession,
+        deriveRatchetRoot,
+        deriveRatchetRootV3,
+        newRatchetNonce;
 export 'src/ports/pake.dart';
 
 export 'src/crdt/crdt_type.dart';

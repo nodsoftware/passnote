@@ -131,6 +131,17 @@ class Database {
   /// Each peer's verified ephemeral public key.
   final Map<PeerId, List<int>> _peerEphemeral = {};
 
+  /// The X-Wing secret of the ciphertext in this side's hello, per peer,
+  /// until the session exists.
+  final Map<PeerId, List<int>> _myKemSecret = {};
+
+  /// The X-Wing ciphertext in each peer's verified hello, if any.
+  final Map<PeerId, List<int>> _peerKemCiphertext = {};
+
+  /// The device key each peer named in its handshake. It is a claim: only the
+  /// X-Wing ciphertext of this side's hello depends on it.
+  final Map<PeerId, List<int>> _peerDeviceKeys = {};
+
   /// Ephemeral keys each peer has used for sessions that have since ended.
   /// A peer mints a fresh key for every handshake and never returns to one,
   /// so a verified hello carrying a retired key is a recording replayed by
@@ -332,6 +343,7 @@ class Database {
       indexedFields: indexedFields,
       onLocalChange: () => _broadcastCollection(col),
       onRemoteConflict: onRemoteConflict,
+      onAdopt: (records) => _adoptRecords(col, name, records),
     );
     _collections[name] = col;
     // A collection whose engine will not open (this device is not paired yet)
@@ -563,6 +575,16 @@ class Database {
     }
   }
 
+  /// Runs one anti-entropy round with every connected peer now, without
+  /// waiting for [PassnoteConfig.antiEntropyInterval]: range reconciliation
+  /// with peers that support it (finds any difference, even one older than
+  /// both sides' watermarks), else the hello/state exchange.
+  ///
+  /// Sync also runs one round per peer as soon as the connection can carry
+  /// user data; call this after something the protocol cannot see, such as
+  /// restoring a store from a backup.
+  Future<void> reconcileNow() => _antiEntropyExchange();
+
   // ---------------------------------------------------------------------------
   // Device roster (only when an Identity is configured)
 
@@ -596,8 +618,40 @@ class Database {
     if (roster == null) return DeviceState.needsPairing;
     await roster.reconcile();
     await _applyGroupKey();
+    if (await roster.publishKemKey()) {
+      _broadcastCollection(
+          _collections[kDeviceCollection] as Collection<dynamic>);
+    }
     return roster.state;
   }
+
+  /// How far this database has moved to post-quantum key exchange: the
+  /// members without an X-Wing key, and the members whose wrap of the current
+  /// group key is an X25519 wrap. A database without an identity reports
+  /// nothing.
+  Future<PostQuantumStatus> postQuantumStatus() async =>
+      await _roster?.postQuantumStatus() ?? const PostQuantumStatus();
+
+  /// Rotates the group key without revoking a device, seals it to every
+  /// member (with X-Wing where the member has an X-Wing key), and re-keys
+  /// this database. Once every member has an X-Wing key, this ends the
+  /// exposure of the group key to a recorded X25519 wrap. The elected rotator
+  /// also does it on its own.
+  ///
+  /// Requires [deviceState] of [DeviceState.ready].
+  Future<void> rotateGroupKey() async {
+    final roster = _requireRoster();
+    await roster.rotate();
+    await _applyGroupKey();
+    _broadcastCollection(
+        _collections[kDeviceCollection] as Collection<dynamic>);
+  }
+
+  /// The X-Wing key of [deviceId] when it is a validated, non-revoked member
+  /// that published one.
+  @internal
+  Future<List<int>?> memberKemKey(String deviceId) async =>
+      _roster?.memberKemKey(deviceId);
 
   /// Founds a brand-new database: generates the random group key and seals it to
   /// this device at epoch 0.
@@ -614,13 +668,15 @@ class Database {
   /// Adds [peer] to the roster and seals the current group key to it.
   ///
   /// Called by the pairing flow once a new device has been authenticated.
-  /// Requires [deviceState] of [DeviceState.ready].
+  /// Requires [deviceState] of [DeviceState.ready]. With [kem], the peer's
+  /// X-Wing key signed by the peer, the wrap is an X-Wing wrap.
   Future<void> admitDevice(
     DevicePublicKey peer, {
     required String label,
+    KemRecord? kem,
   }) async {
     final roster = _requireRoster();
-    await roster.admit(peer, label: label);
+    await roster.admit(peer, label: label, kem: kem);
   }
 
   /// This device's roster trust pins, freshly validated, for a device it is
@@ -744,6 +800,7 @@ class Database {
 
   /// Moves [peer]'s current ephemeral key, if any, to its retired keys.
   void _retirePeerEphemeral(PeerId peer) {
+    _peerKemCiphertext.remove(peer);
     final key = _peerEphemeral.remove(peer);
     if (key == null) return;
     final retired = _retiredPeerEphemerals.remove(peer) ?? [];
@@ -764,6 +821,7 @@ class Database {
   /// Drops (and wipes) this side's ephemeral key and cached hello for [peer].
   void _forgetEphemeral(PeerId peer) {
     _myHello.remove(peer);
+    _myKemSecret.remove(peer)?.fillRange(0, 32, 0);
     final ephemeral = _myEphemeral.remove(peer);
     if (ephemeral != null) {
       unawaited(ephemeral.then((e) => e.destroy()).catchError((Object _) {}));
@@ -836,6 +894,7 @@ class Database {
         await roster.isUnfounded) {
       await roster.found(label: 'this device');
     }
+    await roster.publishKemKey();
     await _applyGroupKey();
   }
 
@@ -867,7 +926,9 @@ class Database {
     _handshakeReceived.remove(peer);
     _negotiatedVersion.remove(peer);
     _peerCapabilities.remove(peer);
+    _peerDeviceKeys.remove(peer);
     _incompatiblePeers.remove(peer);
+    _reconcileAfterState.remove(peer);
   }
 
   /// Last time a ratchet re-bootstrap was asked of a peer, so a peer that
@@ -924,10 +985,13 @@ class Database {
   /// Sends this side's signed hello for [peer]: its ephemeral key for this
   /// connection, tagged with the current group-key generation so the peer
   /// only pairs it against the same key. Re-sending sends the same hello.
+  /// Nothing before the peer's handshake: the hello depends on what the peer
+  /// offered, and the handshake starts the exchange anyway.
   Future<void> _sendRatchetHello(PeerId peer) async {
     final key = _dataKey;
     final identity = _identity;
     if (key == null || identity == null) return;
+    if (!_peerCapabilities.containsKey(peer)) return;
     final hello = await _myHello.putIfAbsent(
       peer,
       () => _buildRatchetHello(peer, key, identity),
@@ -945,21 +1009,66 @@ class Database {
       RatchetEphemeral.generate,
     );
     final keyTag = ratchetKeyTag(key);
-    final payload = ratchetHelloPayload(
-      fromNode: _nodeId,
-      toNode: peer,
-      deviceId: identity.deviceId,
-      keyTag: keyTag,
-      ephemeral: ephemeral.publicKey,
-    );
+    final kem = await _encapsulateFor(peer, identity);
+    if (kem == null) {
+      return RatchetHelloMessage(
+        node: _nodeId,
+        to: peer,
+        deviceId: identity.deviceId,
+        ephemeral: ephemeral.publicKey,
+        keyTag: keyTag,
+        signature: await identity.sign(ratchetHelloPayload(
+          fromNode: _nodeId,
+          toNode: peer,
+          deviceId: identity.deviceId,
+          keyTag: keyTag,
+          ephemeral: ephemeral.publicKey,
+        )),
+      );
+    }
+    _myKemSecret[peer] = [...kem.sharedSecret];
     return RatchetHelloMessage(
       node: _nodeId,
       to: peer,
       deviceId: identity.deviceId,
       ephemeral: ephemeral.publicKey,
       keyTag: keyTag,
-      signature: await identity.sign(payload),
+      signature: await identity.sign(ratchetHelloPayloadV3(
+        fromNode: _nodeId,
+        toNode: peer,
+        deviceId: identity.deviceId,
+        keyTag: keyTag,
+        ephemeral: ephemeral.publicKey,
+        kemCiphertext: kem.ciphertext,
+      )),
+      kemCiphertext: kem.ciphertext,
     );
+  }
+
+  /// An X-Wing ciphertext and secret for [peer]'s device, when this device
+  /// has an X-Wing key, the peer offered `pq1`, and the device the peer named
+  /// in its handshake has an X-Wing key in the roster.
+  Future<KemEncapsulation?> _encapsulateFor(
+    PeerId peer,
+    Identity identity,
+  ) async {
+    final roster = _roster;
+    final deviceKey = _peerDeviceKeys[peer];
+    if (identity is! PostQuantumIdentity ||
+        identity.kemPublicKey.isEmpty ||
+        roster == null ||
+        deviceKey == null ||
+        !(_peerCapabilities[peer]?.contains(pqCapability) ?? false)) {
+      return null;
+    }
+    try {
+      final device = DevicePublicKey.fromBytes(deviceKey);
+      final kemKey = await roster.memberKemKey(identity.fingerprintOf(device));
+      if (kemKey == null) return null;
+      return await identity.kemEncapsulate(kemKey);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Whether [hello] is signed by a non-revoked roster member, for this node,
@@ -975,13 +1084,22 @@ class Database {
     final signer = await roster.memberKey(hello.deviceId);
     if (signer == null) return false;
     return identity.verify(
-      ratchetHelloPayload(
-        fromNode: hello.node,
-        toNode: hello.to,
-        deviceId: hello.deviceId,
-        keyTag: hello.keyTag,
-        ephemeral: hello.ephemeral,
-      ),
+      hello.kemCiphertext.isEmpty
+          ? ratchetHelloPayload(
+              fromNode: hello.node,
+              toNode: hello.to,
+              deviceId: hello.deviceId,
+              keyTag: hello.keyTag,
+              ephemeral: hello.ephemeral,
+            )
+          : ratchetHelloPayloadV3(
+              fromNode: hello.node,
+              toNode: hello.to,
+              deviceId: hello.deviceId,
+              keyTag: hello.keyTag,
+              ephemeral: hello.ephemeral,
+              kemCiphertext: hello.kemCiphertext,
+            ),
       signature: hello.signature,
       signer: signer,
     );
@@ -1037,6 +1155,11 @@ class Database {
       _retirePeerEphemeral(from);
     }
     _peerEphemeral[from] = List<int>.unmodifiable(hello.ephemeral);
+    if (hello.kemCiphertext.isEmpty) {
+      _peerKemCiphertext.remove(from);
+    } else {
+      _peerKemCiphertext[from] = List<int>.unmodifiable(hello.kemCiphertext);
+    }
     // This side's key is minted by [_sendRatchetHello], so send before
     // trying: establishing first leaves no key of ours on record and no
     // session, and nothing retries.
@@ -1059,24 +1182,58 @@ class Database {
     final theirs = _peerEphemeral[peer];
     final groupKey = _dataKey;
     if (pending == null || theirs == null || groupKey == null) return;
+    // The hello is built before it is sent, so this side's X-Wing secret is
+    // on record once the peer could have answered it.
+    try {
+      await _myHello[peer];
+    } catch (_) {
+      return;
+    }
     final mine = await pending;
     final shared = await mine.agree(theirs);
     if (shared == null) return;
+    // Version 3 when both signed hellos carry an X-Wing ciphertext; each side
+    // sees both, so both pick the same root.
+    final mySecret = _myKemSecret[peer];
+    final theirCiphertext = _peerKemCiphertext[peer];
+    List<int>? theirSecret;
+    if (mySecret != null && theirCiphertext != null) {
+      final identity = _identity;
+      if (identity is! PostQuantumIdentity) return;
+      try {
+        theirSecret = await identity.kemDecapsulate(theirCiphertext);
+      } catch (_) {
+        return;
+      }
+    }
     // The exchange may have moved on while the agreement ran.
     if (_sessions.containsKey(peer) ||
         !identical(_myEphemeral[peer], pending) ||
         !identical(_peerEphemeral[peer], theirs) ||
+        !identical(_peerKemCiphertext[peer], theirCiphertext) ||
         !identical(_dataKey, groupKey)) {
       return;
     }
-    final root = deriveRatchetRoot(
-      groupKey: groupKey,
-      sharedSecret: shared,
-      ephemeralA: mine.publicKey,
-      ephemeralB: theirs,
-      nodeA: _nodeId,
-      nodeB: peer,
-    );
+    final root = mySecret != null && theirSecret != null
+        ? deriveRatchetRootV3(
+            groupKey: groupKey,
+            sharedSecret: shared,
+            ephemeralA: mine.publicKey,
+            ephemeralB: theirs,
+            nodeA: _nodeId,
+            nodeB: peer,
+            kemA: mySecret,
+            kemB: theirSecret,
+          )
+        : deriveRatchetRoot(
+            groupKey: groupKey,
+            sharedSecret: shared,
+            ephemeralA: mine.publicKey,
+            ephemeralB: theirs,
+            nodeA: _nodeId,
+            nodeB: peer,
+          );
+    _myKemSecret.remove(peer)?.fillRange(0, 32, 0);
     shared.fillRange(0, shared.length, 0);
     _sessions[peer] = RatchetSession.establish(
       root: root,
@@ -1088,8 +1245,26 @@ class Database {
     // device can rebuild this session's root.
     mine.destroy();
     // User data waits for a session, so ask for it the moment there is one.
-    if (_negotiatedVersion.containsKey(peer)) await _sendHello(peer);
+    if (_negotiatedVersion.containsKey(peer)) await _syncOnConnect(peer);
   }
+
+  /// The first exchange once [peer] can receive user data: a hello, whose
+  /// state reply has this side send everything newer than the peer's
+  /// watermarks, and then, when the peer speaks `recon1`, a reconciliation
+  /// round that also finds differences older than both watermarks (a record
+  /// a peer missed while offline and that nobody wrote over since).
+  Future<void> _syncOnConnect(PeerId peer) async {
+    if (_peerCapabilities[peer]?.contains(reconCapability) ?? false) {
+      _reconcileAfterState.add(peer);
+    }
+    await _sendHello(peer);
+  }
+
+  /// Peers to probe once their state reply has been answered. Probing right
+  /// away would ship again, leaf by leaf, everything the deltas are already
+  /// carrying; queued behind them, the probe arrives once the peer holds
+  /// them, and finds only what the watermarks cannot see.
+  final Set<PeerId> _reconcileAfterState = {};
 
   /// Called by [Passnote] for an inbound frame on this database's room.
   ///
@@ -1174,8 +1349,12 @@ class Database {
         await _sendHello(from);
       case RatchetHelloMessage():
         await _handleRatchetHello(from, msg);
-      case HandshakeMessage(:final versions, :final capabilities):
-        await _handleHandshake(from, versions, capabilities);
+      case HandshakeMessage(
+          :final versions,
+          :final capabilities,
+          :final devicePublicKey
+        ):
+        await _handleHandshake(from, versions, capabilities, devicePublicKey);
       case ReconcileMessage(:final col):
         if (!authenticated && col != kDeviceCollection) return;
         await _handleReconcile(from, msg);
@@ -1196,10 +1375,16 @@ class Database {
     PeerId from,
     List<int> versions,
     List<String> capabilities,
+    List<int>? devicePublicKey,
   ) async {
     _noteInstance(from, capabilities);
     if (_incompatiblePeers.contains(from)) return;
     _peerCapabilities[from] = capabilities.toSet();
+    if (devicePublicKey == null) {
+      _peerDeviceKeys.remove(from);
+    } else {
+      _peerDeviceKeys[from] = devicePublicKey;
+    }
     final firstReceipt = _handshakeReceived.add(from);
     if (firstReceipt) await _sendHandshake(from);
     if (_negotiatedVersion.containsKey(from)) return;
@@ -1220,7 +1405,14 @@ class Database {
     // Only a device that holds the current group key can derive a ratchet root;
     // a not-yet-paired device syncs the roster in the clear first.
     if (_identity != null && _dataKey != null) await _kickRatchet(from);
-    await _sendHello(from);
+    // Without an identity there are no sessions: the connection is ready
+    // now. With one, user data waits for the session, which runs the full
+    // exchange when it is established; until then the hello syncs the roster.
+    if (_identity == null) {
+      await _syncOnConnect(from);
+    } else {
+      await _sendHello(from);
+    }
   }
 
   /// Resets what this side holds for [from] when its handshake carries an
@@ -1265,6 +1457,9 @@ class Database {
     PeerId from,
     Map<String, String> peerCols,
   ) async {
+    final probeAfter = _reconcileAfterState.remove(from)
+        ? _collectionsToProbe(peerCols)
+        : const <String>{};
     for (final entry in peerCols.entries) {
       final colName = entry.key;
       final peerHlc = entry.value;
@@ -1281,6 +1476,39 @@ class Database {
             tableEntry.value.map((r) => Map<String, dynamic>.from(r)).toList();
         await _sendDeltas(from, colName, records);
       }
+    }
+    if (probeAfter.isNotEmpty) {
+      await _startReconcile(from, collections: probeAfter);
+    }
+  }
+
+  /// The collections to probe a peer for once its state reply is answered:
+  /// those where the peer's watermark is not ahead of this side's.
+  ///
+  /// Where the peer is ahead, it is about to stream to this side in answer
+  /// to this side's state, and a probe now would fingerprint a store still
+  /// filling up and ship again what the stream carries. The peer probes that
+  /// collection instead, queued behind its own deltas, and still finds
+  /// everything: whatever this side holds that it lacks is older than its
+  /// watermark, which is exactly what a probe is for.
+  Set<String> _collectionsToProbe(Map<String, String> peerCols) {
+    final out = <String>{};
+    for (final entry in _collections.entries) {
+      final col = entry.value as Collection<dynamic>;
+      final theirs = _watermark(peerCols[col.name] ?? '');
+      final mine = _watermark(col.maxHlc);
+      final theyAreAhead = theirs != null && (mine == null || theirs > mine);
+      if (!theyAreAhead) out.add(col.name);
+    }
+    return out;
+  }
+
+  static Hlc? _watermark(String text) {
+    if (text.isEmpty) return null;
+    try {
+      return Hlc.parse(text);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -1344,12 +1572,28 @@ class Database {
       final before = _dataKey;
       await _roster!.reconcile();
       await _applyGroupKey();
-      if (before != null &&
-          _dataKey != null &&
-          !_listEquals(before, _dataKey!)) {
+      final published = await _roster!.publishKemKey();
+      if (published ||
+          (before != null &&
+              _dataKey != null &&
+              !_listEquals(before, _dataKey!))) {
         _broadcastCollection(col);
       }
     }
+  }
+
+  /// Merges records an app adopts through [Collection.adoptRecords] with the
+  /// checks a peer's delta gets (the clock bound, roster vetting), then offers
+  /// them to every connected peer. Returns how many records were merged.
+  Future<int> _adoptRecords(
+    Collection<dynamic> col,
+    String colName,
+    CrdtChangeset records,
+  ) async {
+    final (accepted, _) = _refuseFutureRecords(records);
+    await _mergeDelta(col, colName, accepted);
+    _broadcastCollection(col);
+    return accepted[colName]?.length ?? 0;
   }
 
   /// [changeset] without the documents that carry a record stamped more than
@@ -1418,9 +1662,10 @@ class Database {
 
   /// Opens a reconciliation round with [peer]: one whole-range probe per
   /// collection.
-  Future<void> _startReconcile(PeerId peer) async {
+  Future<void> _startReconcile(PeerId peer, {Set<String>? collections}) async {
     for (final entry in _collections.entries.toList()) {
       final col = entry.value as Collection<dynamic>;
+      if (collections != null && !collections.contains(col.name)) continue;
       final probe = await _reconcilerFor(col).initialProbe();
       if (probe == null) continue;
       await _sendEncrypted(
@@ -1621,7 +1866,7 @@ class Database {
     required FutureOr<CrdtTable> Function(String collection, List<int> key)
         engineFor,
     List<int> wireVersions = supportedWireVersions,
-    List<String> wireCapabilities = const [reconCapability],
+    List<String> wireCapabilities = const [reconCapability, pqCapability],
     Duration antiEntropyInterval = Duration.zero,
     int maxInFlightFrames = 16,
     Duration maxClockDrift = const Duration(minutes: 10),
