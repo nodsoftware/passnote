@@ -11,6 +11,10 @@ BIP39, and a post-quantum key exchange. Devices on 1.1 and 1.2 sync with each
 other: wire version 2 is unchanged and a device without an X-Wing key falls
 back to X25519.
 
+- **A reset connection no longer ends a macOS app.** A peer that connected
+  to a `LanTransport` or `WebSocketTransport` server and reset at once, as a
+  port scan does, made `dart:io` throw an unhandled error. The servers now
+  drop that connection and keep serving.
 - **Post-quantum key exchange.** Each device gets an X-Wing key (X25519 +
   ML-KEM-768) published in the roster. Group-key wraps, pairing grants and
   ratchet session roots use it when both sides have one, so a recording of

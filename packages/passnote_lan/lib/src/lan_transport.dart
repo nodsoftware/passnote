@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:passnote/passnote.dart';
 import 'package:mdns_dart/mdns_dart.dart';
 
+import 'accept_requests.dart';
 import 'frame_codec.dart';
 
 /// A LAN [Transport] that discovers same-app peers over mDNS / DNS-SD and
@@ -105,7 +106,7 @@ class LanTransport implements Transport {
     // that fails mid-handling is dropped, never an unhandled async error.
     final server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
     _wsServer = server;
-    server.listen(_handleHttpRequest, onError: (Object _) {});
+    acceptRequests(server, _handleHttpRequest);
 
     // 2. Advertise this node over mDNS. A platform that refuses multicast (a
     // missing entitlement or local-network permission) must not crash the
